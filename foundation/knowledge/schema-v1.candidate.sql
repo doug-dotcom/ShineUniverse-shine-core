@@ -30,23 +30,29 @@ create table knowledge.consumer_acknowledgements(app_id text not null check(app_
 -- Serialise per-version append/review/publish/revoke; immutable grants, no updates/deletes.
 -- Once a review exists the entire version's claim/evidence set is sealed.
 create function knowledge.guard_write() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
-declare v uuid; k uuid;
+declare v uuid;
 begin
+ if current_setting('transaction_isolation') <> 'read committed' then raise exception 'read committed required' using errcode='23514'; end if;
  if TG_TABLE_NAME='claims' then v:=new.version_id;
  elsif TG_TABLE_NAME in ('evidence','verification_decisions') then select version_id into v from knowledge.claims where id=new.claim_id;
  else v:=new.version_id; end if;
  if v is null then raise exception 'missing version' using errcode='23514'; end if;
  perform pg_advisory_xact_lock(hashtextextended(v::text,0));
  if TG_TABLE_NAME in ('claims','evidence') and exists(select 1 from knowledge.verification_decisions d join knowledge.claims c on c.id=d.claim_id where c.version_id=v) then raise exception 'sealed version' using errcode='23514'; end if;
- if TG_TABLE_NAME='verification_decisions' and new.disposition='approved' then
+ if TG_TABLE_NAME='verification_decisions' then
+   new.reviewed_at:=now();
+   if new.disposition='approved' then
    if not exists(select 1 from knowledge.evidence e join knowledge.source_rights r on r.id=e.rights_id where e.claim_id=new.claim_id and e.stance='support' and r.commercial_allowed and r.territory='global' and r.valid_until>now()) or exists(select 1 from knowledge.evidence e where e.claim_id=new.claim_id and e.stance='contradict') then raise exception 'missing eligible support or unresolved contradiction' using errcode='23514'; end if;
    if not exists(select 1 from knowledge.claims c join knowledge.concept_versions cv on cv.id=c.version_id where c.id=new.claim_id and c.valid_until>now() and cv.author_role<>current_user and cv.classification in ('public','licensed','original')) then raise exception 'review ineligible' using errcode='23514'; end if;
+   end if;
  end if;
  if TG_TABLE_NAME='publication_snapshots' then
+   new.created_at:=now();
    if not exists(select 1 from knowledge.concept_versions where id=v and classification in ('public','licensed','original')) or exists(select 1 from knowledge.revocation_events where version_id=v) or not exists(select 1 from knowledge.claims where version_id=v) or exists(select 1 from knowledge.claims c where c.version_id=v and (c.valid_until<new.valid_until or not exists(select 1 from knowledge.verification_decisions d where d.claim_id=c.id and d.disposition='approved') or not exists(select 1 from knowledge.evidence e join knowledge.source_rights r on r.id=e.rights_id where e.claim_id=c.id and e.stance='support' and r.commercial_allowed and r.territory=new.territory and r.valid_until>=new.valid_until) or exists(select 1 from knowledge.evidence e where e.claim_id=c.id and e.stance='contradict'))) then raise exception 'publication ineligible' using errcode='23514'; end if;
  end if;
+ if TG_TABLE_NAME='revocation_events' then new.created_at:=now(); end if;
  return new;
-end $$;
+end $;
 create trigger seal_claim before insert on knowledge.claims for each row execute function knowledge.guard_write();
 create trigger seal_evidence before insert on knowledge.evidence for each row execute function knowledge.guard_write();
 create trigger review_gate before insert on knowledge.verification_decisions for each row execute function knowledge.guard_write();
