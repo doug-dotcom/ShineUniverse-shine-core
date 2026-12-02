@@ -59,7 +59,12 @@ export function createAcquisitionEngine({rights,fixtures,clock}){
   const c=out.candidate, fingerprint=JSON.stringify([norm(c.summary),c.claims.map(t=>norm(t.proposition)).sort()]), prior=candidates.get(c.canonicalKey);
   if(prior&&prior.fingerprint!==fingerprint){j.state="quarantined";j.reason="concept-revision-required";return copy(j);}
   const duplicate=fingerprints.get(fingerprint);
-  if(duplicate){j.state="duplicate";j.candidateKey=duplicate;return copy(j);}
+  if(duplicate){
+   const existing=candidates.get(duplicate).candidate;
+   const sameEvidence=existing.claims.every(t=>t.sourceUri===j.payload.assetUri&&t.rightsId===j.payload.rightsId&&t.proofHash===rights.get(j.payload.rightsId).proofHash)&&existing.attribution===c.attribution;
+   if(!sameEvidence){j.state="quarantined";j.reason="duplicate-provenance-conflict";return copy(j);}
+   j.state="duplicate";j.candidateKey=duplicate;return copy(j);
+  }
   candidates.set(c.canonicalKey,{candidate:copy(c),fingerprint});fingerprints.set(fingerprint,c.canonicalKey);
   j.state="staged";j.candidateKey=c.canonicalKey;return copy(j);
  }
