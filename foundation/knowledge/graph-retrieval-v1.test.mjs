@@ -23,6 +23,8 @@ function runGraphCases(make,build){
  test("cursor scoped to query",()=>{let s=S(),a=s.call("search",{...s.search,limit:1});eq(s.call("search",{...s.search,limit:2,cursor:a.cursor}).state,"unavailable")});
  test("bounded context",()=>{let s=S();eq(s.call("get",{...s.get,maxContextBytes:1}).state,"unavailable")});
  test("typed association non-evidence",()=>{let s=S();let r=s.call("traverse",{...s.get,depth:3,limit:20});eq(r.edges.length,1);eq(r.edges[0].factualProof,false);eq(r.edges[0].kind,"editorial-association")});
+ test("withdrawn edge review hidden",()=>{let s=S();s.withdrawEdge();eq(s.call("traverse",{...s.get,depth:2,limit:20}).edges.length,0)});
+ test("edge review revision mismatch hidden",()=>{let s=S();s.tamperEdge();eq(s.call("traverse",{...s.get,depth:2,limit:20}).edges.length,0)});
  test("cycle traversal bounded",()=>{let s=S();eq(s.call("traverse",{...s.get,depth:3,limit:20}).edges.length,1)});
  test("depth bound",()=>{let s=S();eq(s.call("traverse",{...s.get,depth:4,limit:20}).state,"unavailable")});
  test("revoked target hidden",()=>{let s=S();s.withdrawOther();eq(s.call("traverse",{...s.get,depth:2,limit:20}).edges.length,0)});
@@ -45,11 +47,12 @@ function graphFixture(make,build,makeGreen){
  const sessions=new Map([["ok",{app:"doom",synthetic:true,active:true,policyGeneration:1,validUntil:t+2000,capabilities}],["other",{app:"shine-ai",synthetic:true,active:true,policyGeneration:1,validUntil:t+2000,capabilities}],["limited",{app:"doom",synthetic:true,active:true,policyGeneration:1,validUntil:t+2000,capabilities:["discover"]}]]);
  const nodes=[b.first,b.second].map(r=>({app:"doom",canonicalKey:r.canonicalKey,revisionId:r.revisionId,contentHash:r.contentHash,domain:"science"}));
  const domains=[{key:"root",parent:null},{key:"science",parent:"root"}];
- const edges=[[b.first,b.second],[b.second,b.first]].map(([a,b])=>({app:"doom",from:a.canonicalKey,to:b.canonicalKey,fromRevision:a.revisionId,toRevision:b.revisionId,type:"related",reviewer:"fixture-reviewer",reviewReceipt:"a".repeat(64),validUntil:t+500,synthetic:true}));
- const deps={green,policies,sessions,nodes,domains,edges,clock:()=>t,audit:()=>!fail},g=make(deps);
+ const edges=[[b.first,b.second],[b.second,b.first]].map(([a,b])=>({app:"doom",from:a.canonicalKey,to:b.canonicalKey,fromRevision:a.revisionId,toRevision:b.revisionId,type:"related",reviewer:"fixture-reviewer",reviewReceipt:a.revisionId,validUntil:t+500,synthetic:true}));
+ const edgeReviews=new Map(edges.map(e=>[e.reviewReceipt,{...e,active:true,disposition:'approved'}]));
+ const deps={green,policies,sessions,nodes,domains,edges,edgeReviews,clock:()=>t,audit:()=>!fail},g=make(deps);
  const base={scope:"public",synthetic:true,modelBudget:0,embeddingBudget:0,context,maxContextBytes:16384,policyGeneration:1};
  const get={canonicalKey:b.first.canonicalKey,revisionId:b.first.revisionId,contentHash:b.first.contentHash};
- return {g,base,get,search:{domain:"science",includeChildren:false,limit:20,cursor:null},call:(op,q)=>g.call("ok",op,{...base,...q}),withdraw:b.withdraw,withdrawOther:b.withdrawOther,expire:()=>t+=2001,breakAudit:()=>{fail=true},badDomain:()=>make({...deps,domains:[{key:"root",parent:"science"},{key:"science",parent:"root"}]})};
+ return {g,base,get,search:{domain:"science",includeChildren:false,limit:20,cursor:null},call:(op,q)=>g.call("ok",op,{...base,...q}),withdraw:b.withdraw,withdrawOther:b.withdrawOther,expire:()=>t+=2001,breakAudit:()=>{fail=true},withdrawEdge:()=>{edgeReviews.get(edges[0].reviewReceipt).active=false},tamperEdge:()=>{edgeReviews.get(edges[0].reviewReceipt).toRevision='f'.repeat(64)},badDomain:()=>make({...deps,domains:[{key:"root",parent:"science"},{key:"science",parent:"root"}]})};
 }
 function nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,clock){
  const rights=new Map(),fixtures=new Map(),evidence=new Map(),reviewers=new Map([["reviewer-one",{synthetic:true,role:"ske_review",active:true}]]);
@@ -61,4 +64,4 @@ function nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalD
  for(let i=1;i<=2;i++){const uri="https://example.invalid/source-"+i,j=a.run(a.submit({assetUri:uri,conceptKey:"concept-"+i,dataClass:"synthetic-public",domain:"science",idempotencyKey:"job-"+i,locale:"en-AU",paidBudget:0,rightsId:"rights-"+i}).id);if(j.state!=="staged")throw Error("not staged");const r=v.register(j.id);const rows=["rights-"+i,"support-"+i].map((id,n)=>{let a=rights.get(id);const b={id:"ev-"+i+"-"+n,contentHash:r.contentHash,claimIndex:0,proposition:r.candidate.claims[0].proposition,sourceUri:a.assetUri,rightsId:id,proofHash:a.proofHash,attribution:a.attribution,locator:n===0?"fixture:1":"fixture:2",originGroup:"origin-"+n,stance:"support",observedAt:clock()-1,validUntil:clock()+10000,synthetic:true};return {...b,integrityHash:canonicalDigest(JSON.stringify(b))}});evidence.set(r.contentHash,rows);const receipt=v.review(r.id,"reviewer-one",{decision:"approve",reason:"Synthetic independent review",summarySupported:true,atomicClaims:true});if(receipt.decision!=="synthetic-approved")throw Error(receipt.reasonCode);pins.push({canonicalKey:r.candidate.canonicalKey,revisionId:r.id,contentHash:r.contentHash,evidenceHash:receipt.evidenceHash});}
  return {verification:v,first:pins[0],second:pins[1],withdraw:()=>{rights.get("rights-1").withdrawn=true},withdrawOther:()=>{rights.get("rights-2").withdrawn=true}};
 }
-test('SKE graph retrieval integrated acceptance',()=>{const cases=runGraphCases(createKnowledgeGraph,m=>graphFixture(m,c=>nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,c),createGreenKnowledgeAdapter));if(cases.length!==28)throw Error('unexpected case count');console.log(cases.join('\n'));});
+test('SKE graph retrieval integrated acceptance',()=>{const cases=runGraphCases(createKnowledgeGraph,m=>graphFixture(m,c=>nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,c),createGreenKnowledgeAdapter));if(cases.length!==30)throw Error('unexpected case count');console.log(cases.join('\n'));});
