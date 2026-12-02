@@ -8,11 +8,11 @@ do $$
 declare r text; n int;
 begin
  select count(*) into n from pg_class c join pg_namespace s on s.oid=c.relnamespace where s.nspname='knowledge' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity;
- if n<>13 then raise exception 'expected 13 forced RLS tables, got %',n; end if;
+ if n<>15 then raise exception 'expected 15 forced RLS tables, got %',n; end if;
  foreach r in array array['anon','authenticated','service_role','ske_read'] loop
   if has_table_privilege(r,'knowledge.concepts','SELECT') or has_table_privilege(r,'knowledge.publication_snapshots','INSERT') then raise exception 'unexpected access: %',r; end if;
  end loop;
- foreach r in array array['ske_ingest','ske_review','ske_publish','ske_revoke','ske_read'] loop
+ foreach r in array array['ske_ingest','ske_review','ske_publish','ske_revoke','ske_read','ske_rights'] loop
   if has_schema_privilege(r,'foundation','USAGE') or has_schema_privilege(r,'ske_test_private','USAGE') or pg_has_role(r,'service_role','MEMBER') then raise exception 'cross-schema privilege: %',r; end if;
  end loop;
 end $$;
@@ -36,6 +36,26 @@ do $$ begin
  begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('c',64),now()+interval '1 hour'); raise exception 'unreviewed publication succeeded'; exception when check_violation then null; end;
 end $$;
 set local role ske_review;
+do $$ begin
+ begin insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','No rights assessment','v1'); raise exception 'unassessed rights approved'; exception when check_violation then null; end;
+end $$;
+set local role ske_ingest;
+do $$ begin
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','asset','https://example.invalid/terms',repeat('f',64),'quarantined',now()+interval '1 day'); raise exception 'ingest assessed rights'; exception when insufficient_privilege then null; end;
+end $$;
+set local role ske_rights;
+do $$
+declare lic text;
+begin
+ foreach lic in array array['unknown','restricted','cc-by-nc','cc-by-nd','cc-by-sa'] loop
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary',lic,'fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'restricted licence approved: %',lic; exception when check_violation then null; end;
+ end loop;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','unverified','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'unverified source approved'; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc-by','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,false,'approved',now()+interval '1 day'); raise exception 'missing attribution approved'; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '3 days'); raise exception 'rights beyond licence expiry approved'; exception when check_violation then null; end;
+end $$;
+insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day');
+set local role ske_review;
 insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Synthetic review','v1');
 set local role ske_ingest;
 do $$ begin
@@ -45,6 +65,12 @@ set local role ske_publish;
 insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('c',64),now()+interval '1 hour');
 do $$ begin
  begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('d',64),now()+interval '3 days'); raise exception 'expired rights allowed'; exception when check_violation then null; end;
+end $$;
+set local role ske_rights;
+insert into knowledge.source_rights_withdrawals(rights_id,reason) values('00000000-0000-4000-8000-000000000006','synthetic withdrawal');
+set local role ske_publish;
+do $$ begin
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('f',64),now()+interval '1 hour'); raise exception 'withdrawn rights publication succeeded'; exception when check_violation then null; end;
 end $$;
 set local role ske_revoke;
 insert into knowledge.revocation_events(version_id,reason) values('00000000-0000-4000-8000-000000000003','withdrawn');
