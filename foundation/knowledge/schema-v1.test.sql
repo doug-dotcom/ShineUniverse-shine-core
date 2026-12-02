@@ -41,22 +41,47 @@ do $$ begin
 end $$;
 set local role ske_ingest;
 do $$ begin
- begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','asset','https://example.invalid/terms',repeat('f',64),'quarantined',now()+interval '1 day'); raise exception 'ingest assessed rights'; exception when insufficient_privilege then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','origin-a','asset','https://example.invalid/terms',repeat('f',64),'quarantined',now()+interval '1 day'); raise exception 'ingest assessed rights'; exception when insufficient_privilege then null; end;
 end $$;
 set local role ske_rights;
 do $$
 declare lic text;
 begin
  foreach lic in array array['unknown','restricted','cc-by-nc','cc-by-nd','cc-by-sa'] loop
- begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary',lic,'fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'restricted licence approved: %',lic; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary',lic,'origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'restricted licence approved: %',lic; exception when check_violation then null; end;
  end loop;
- begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','unverified','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'unverified source approved'; exception when check_violation then null; end;
- begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc-by','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,false,'approved',now()+interval '1 day'); raise exception 'missing attribution approved'; exception when check_violation then null; end;
- begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '3 days'); raise exception 'rights beyond licence expiry approved'; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','unverified','cc0','origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'); raise exception 'unverified source approved'; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc-by','origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,false,'approved',now()+interval '1 day'); raise exception 'missing attribution approved'; exception when check_violation then null; end;
+ begin insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '3 days'); raise exception 'rights beyond licence expiry approved'; exception when check_violation then null; end;
 end $$;
-insert into knowledge.source_assessments(rights_id,reliability,licence_class,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day');
+insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values('00000000-0000-4000-8000-000000000006','primary','cc0','origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day');
 set local role ske_review;
-insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Synthetic review','v1');
+do $$ begin
+ begin insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Only one source','ske-verification-v1'); raise exception 'single source approved'; exception when check_violation then null; end;
+end $$;
+set local role ske_ingest;
+insert into knowledge.sources values
+ ('00000000-0000-4000-8000-000000000008','https://example.invalid/duplicate-origin','Second fixture',now()),
+ ('00000000-0000-4000-8000-000000000009','https://example.invalid/independent-origin','Third fixture',now());
+insert into knowledge.source_rights values
+ ('00000000-0000-4000-8000-000000000010','00000000-0000-4000-8000-000000000008','Synthetic licence','Fixture rights evidence',true,'Fixture attribution','global',now()+interval '2 days'),
+ ('00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000009','Synthetic licence','Fixture rights evidence',true,'Fixture attribution','global',now()+interval '2 days');
+insert into knowledge.evidence values ('00000000-0000-4000-8000-000000000012','00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000008','00000000-0000-4000-8000-000000000010','fixture locator','support',repeat('b',64));
+set local role ske_rights;
+insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values
+ ('00000000-0000-4000-8000-000000000010','primary','cc0','origin-a','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day'),
+ ('00000000-0000-4000-8000-000000000011','primary','cc0','origin-b','fixture asset','https://example.invalid/terms',repeat('f',64),true,true,true,true,true,'approved',now()+interval '1 day');
+set local role ske_review;
+do $$ begin
+ begin insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Duplicate origin','ske-verification-v1'); raise exception 'same origin approved'; exception when check_violation then null; end;
+end $$;
+set local role ske_ingest;
+insert into knowledge.evidence values ('00000000-0000-4000-8000-000000000013','00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000009','00000000-0000-4000-8000-000000000011','fixture locator','support',repeat('b',64));
+set local role ske_review;
+do $$ begin
+ begin insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Old policy','v1'); raise exception 'old policy approved'; exception when check_violation then null; end;
+end $$;
+insert into knowledge.verification_decisions(id,claim_id,disposition,reason,policy_revision) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000004','approved','Synthetic review','ske-verification-v1');
 set local role ske_ingest;
 do $$ begin
  begin insert into knowledge.claims values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','late claim','global','general',now()+interval '2 days','synthetic'); raise exception 'sealed claim append succeeded'; exception when check_violation then null; end;
