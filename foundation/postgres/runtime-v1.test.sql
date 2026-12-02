@@ -13,8 +13,8 @@ insert into foundation.app_credentials(
   'shine.travel',
   '4c0ffa9a073e5e47ee51e8352cee4b05d0c21f75b501e314e2ffae28fd635909',
   'runtime-test',
-  '2026-09-01T00:00:00Z',
-  '2026-12-01T00:00:00Z'
+  (now() - interval '2 days'),
+  (now() + interval '60 days')
 );
 
 reset role;
@@ -51,7 +51,7 @@ insert into foundation.access_audit_events(
   'runtime.attestation',
   'deny',
   'app-caller-unverified',
-  '2026-09-26T07:00:00Z'
+  (now() - interval '1 day')
 );
 
 do $$
@@ -87,7 +87,7 @@ insert into foundation.app_credential_revocations(
 ) values (
   '60606060-6060-4060-8060-606060606060',
   '10101010-1010-4010-8010-101010101010',
-  '2026-09-26T07:01:00Z',
+  (now() - interval '1 day' + interval '1 minute'),
   'rotated'
 );
 
