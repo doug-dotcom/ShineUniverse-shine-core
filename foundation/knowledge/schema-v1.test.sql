@@ -9,6 +9,8 @@ declare r text; n int;
 begin
  select count(*) into n from pg_class c join pg_namespace s on s.oid=c.relnamespace where s.nspname='knowledge' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity;
  if n<>15 then raise exception 'expected 15 forced RLS tables, got %',n; end if;
+ select count(*) into n from pg_indexes where schemaname='knowledge' and indexname in ('ske_concepts_domain_key_idx','ske_claims_version_idx','ske_evidence_claim_idx','ske_evidence_rights_idx','ske_relationships_from_idx','ske_relationships_to_idx','ske_revocations_version_idx','ske_snapshots_app_version_idx');
+ if n<>8 then raise exception 'expected 8 SKE retrieval indexes, got %',n; end if;
  foreach r in array array['anon','authenticated','service_role','ske_read'] loop
   if has_table_privilege(r,'knowledge.concepts','SELECT') or has_table_privilege(r,'knowledge.publication_snapshots','INSERT') then raise exception 'unexpected access: %',r; end if;
  end loop;
