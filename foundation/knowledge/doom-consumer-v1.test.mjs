@@ -30,16 +30,19 @@ function runDoomCases(make,fixture,digest){
  test("ack unavailable held",()=>{let s=S();s.badAck();eq(s.c.importOne(s.get).state,"held")});
  test("revision snapshot digest bound",()=>{let s=S();s.c.importOne(s.get);let x=s.c.preview()[0],{snapshotHash,...body}=x;eq(snapshotHash,digest(JSON.stringify(body)))});
  test("existing id collision held",()=>{let s=S();let other=fixture(make,digest,true);eq(other.c.importOne(other.get).state,"held")});
+ test("checkpoint expiry suppresses otherwise current content",()=>{let s=S();s.shortCheckpoint();eq(s.c.importOne(s.get).state,"staged");s.advance(11);eq(s.c.preview().length,0)});
+ test("feed sequence gap rejected",()=>{let s=S();s.c.importOne(s.get);s.withdraw();s.gapFeed();eq(s.c.sync().state,"held");eq(s.c.preview().length,0)});
+ test("source payload mutation held on duplicate",()=>{let s=S();s.c.importOne(s.get);s.mutate(r=>({...r,item:{...r.item,summary:"Changed synthetic summary"}}));eq(s.c.importOne(s.get).reason,"snapshot-conflict")});
  test("withdrawal stays suppressed",()=>{let s=S();s.c.importOne(s.get);s.withdraw();s.c.sync();eq(s.c.preview().length,0);eq(s.c.importOne(s.get).state,"held")});
  return names;
 }
 function consumerFixture(make,digest,build,collision=false){
- let t=100000,off=false,mut=null,bc=false,ba=false;
+ let t=100000,off=false,mut=null,bc=false,ba=false,short=false,gap=false;
  const b=build(()=>t),get=b.get;
- const graphCall=(op,q)=>{if(off)throw Error("offline");if(op==="ack"&&ba)return {state:"unavailable"};const r=b.call(op,q);if(op==="get"&&mut&&r.item)return mut(r);if(op==="revocations"&&bc&&r.checkpoint)return {...r,checkpoint:{...r.checkpoint,generation:999}};return r};
+ const graphCall=(op,q)=>{if(off)throw Error("offline");if(op==="ack"&&ba)return {state:"unavailable"};const r=b.call(op,q);if(op==="get"&&mut&&r.item)return mut(r);if(op==="revocations"&&bc&&r.checkpoint)return {...r,checkpoint:{...r.checkpoint,generation:999}};if(op==="revocations"&&gap&&r.events?.length)return {...r,events:r.events.map(e=>({...e,sequence:e.sequence+1}))};if(op==="revocations"&&short&&r.checkpoint)return {...r,checkpoint:{...r.checkpoint,validUntil:t+10}};return r};
  const existingCards=[{id:collision?"ske-"+digest(get.canonicalKey):"existing-doom-card",type:"knowledge",body:"Unrelated fixture"}];
  const c=make({graphCall,clock:()=>t,digest,existingCards});
- return {c,get,withdraw:b.withdraw,offline:()=>{off=true},advance:n=>t+=n,mutate:f=>{mut=f},badCheckpoint:()=>{bc=true},badAck:()=>{ba=true}};
+ return {c,get,withdraw:b.withdraw,offline:()=>{off=true},advance:n=>t+=n,mutate:f=>{mut=f},badCheckpoint:()=>{bc=true},badAck:()=>{ba=true},shortCheckpoint:()=>{short=true},gapFeed:()=>{gap=true}};
 }
 function nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,clock){
  const rights=new Map(),fixtures=new Map(),evidence=new Map(),reviewers=new Map([["reviewer-one",{synthetic:true,role:"ske_review",active:true}]]);
@@ -61,4 +64,4 @@ function actualBuild(clock){
  const g=createKnowledgeGraph({green,policies,sessions,nodes,domains:[{key:"science",parent:null}],edges:[],edgeReviews:new Map(),clock,audit:()=>true});
  return {get:{canonicalKey:b.first.canonicalKey,revisionId:b.first.revisionId,contentHash:b.first.contentHash},withdraw:b.withdraw,call:(op,q)=>g.call("doom-session",op,q)};
 }
-test('SKE Doom consumer integrated synthetic acceptance',()=>{const cases=runDoomCases(createDoomConsumer,(m,d,c)=>consumerFixture(m,d,actualBuild,c),canonicalDigest);if(cases.length!==24)throw Error('unexpected case count');console.log(cases.join('\n'));});
+test('SKE Doom consumer integrated synthetic acceptance',()=>{const cases=runDoomCases(createDoomConsumer,(m,d,c)=>consumerFixture(m,d,actualBuild,c),canonicalDigest);if(cases.length!==27)throw Error('unexpected case count');console.log(cases.join('\n'));});
