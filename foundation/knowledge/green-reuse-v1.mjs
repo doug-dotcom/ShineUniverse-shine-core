@@ -13,10 +13,12 @@ export function createGreenKnowledgeAdapter({verification,policies,pins,clock}){
   return p?.synthetic===true&&p.active===true&&p.publicReuse===true&&Number.isSafeInteger(p.generation)&&p.generation===request.policyGeneration&&request.scope==="public"&&request.synthetic===true&&request.modelBudget===0&&request.embeddingBudget===0&&context(request.context)&&Number.isSafeInteger(request.maxContextBytes)&&request.maxContextBytes>=1&&request.maxContextBytes<=16384;
  }
  function read(app,pin,t){
-  if(!pin||pin.synthetic!==true||pin.app!==app||!canon(pin.canonicalKey)||!hex(pin.revisionId)||!hex(pin.contentHash)||!hex(pin.evidenceHash)||!context(pin.context)||!Number.isSafeInteger(pin.validUntil)||pin.validUntil<=t)return null;
+  try {
+  if(!pin||pin.synthetic!==true||pin.app!==app||pin.policyGeneration!==policies.get(app)?.generation||!canon(pin.canonicalKey)||!hex(pin.revisionId)||!hex(pin.contentHash)||!hex(pin.evidenceHash)||!context(pin.context)||!Number.isSafeInteger(pin.validUntil)||pin.validUntil<=t)return null;
   const v=verification.getRevision(pin.revisionId),s=verification.status(pin.revisionId),r=s?.receipt;
   if(!v||v.id!==pin.revisionId||v.contentHash!==pin.contentHash||v.candidate.canonicalKey!==pin.canonicalKey||v.candidate.synthetic!==true||s.state!=="synthetic-approved"||s.publishable!==false||!r||r.synthetic!==true||r.publishable!==false||r.id!==v.id||r.contentHash!==v.contentHash||r.evidenceHash!==pin.evidenceHash||!Number.isSafeInteger(r.validUntil)||r.validUntil<=t)return null;
   return {revision:v,receipt:r,validUntil:Math.min(pin.validUntil,r.validUntil)};
+  } catch {return null;}
  }
  function envelope(app,q,op){
   const common="scope,synthetic,modelBudget,embeddingBudget,context,maxContextBytes,policyGeneration";
@@ -29,7 +31,7 @@ export function createGreenKnowledgeAdapter({verification,policies,pins,clock}){
   if(!envelope(app,q,"reuse"))return deny();
   const t=clock();if(!Number.isSafeInteger(t)||t<0)return deny();
   const pin=pins.get(app+":"+q.canonicalKey);
-  if(!pin||pin.revisionId!==q.revisionId||pin.contentHash!==q.contentHash)return miss();
+  if(!pin||pin.canonicalKey!==q.canonicalKey||pin.revisionId!==q.revisionId||pin.contentHash!==q.contentHash)return miss();
   const a=read(app,pin,t);if(!a)return miss();
   const v=a.revision,r=a.receipt;
   const payload={canonicalKey:v.candidate.canonicalKey,revisionId:v.id,contentHash:v.contentHash,evidenceHash:r.evidenceHash,summary:v.candidate.summary,claims:v.candidate.claims,attribution:v.candidate.attribution,validUntil:a.validUntil,synthetic:true,publishable:false};
@@ -40,7 +42,7 @@ export function createGreenKnowledgeAdapter({verification,policies,pins,clock}){
  function suggestions(app,q){
   if(!envelope(app,q,"suggest"))return deny();
   const t=clock();if(!Number.isSafeInteger(t)||t<0)return deny();
-  const origin=read(app,pins.get(app+":"+q.canonicalKey),t);if(!origin)return miss();
+  const origin=read(app,pins.get(app+":"+q.canonicalKey),t);if(!origin||origin.revision.candidate.canonicalKey!==q.canonicalKey)return miss();
   if(pins.size>1000)return miss();
   const words=s=>new Set(s.toLowerCase().match(/[a-z0-9]+/g)??[]);
   const base=words(origin.revision.candidate.summary),out=[];
