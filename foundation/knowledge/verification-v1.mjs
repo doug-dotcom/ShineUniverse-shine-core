@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 // Offline synthetic verification only. Trusted adapters are fixture dependencies, not runtime authentication.
 function verificationCore({readStaged,rights,evidence,reviewers,clock,digest}){
- const revisions=new Map(),receipts=new Map(),heads=new Map();
+ const revisions=new Map(),receipts=new Map(),heads=new Map(),invalidations=new Map();
  const copy=x=>JSON.parse(JSON.stringify(x)), bounded=(x,n)=>typeof x==="string"&&x.trim().length>0&&x.length<=n;
  const hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
  const key=x=>typeof x==="string"&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(x);
@@ -79,9 +79,12 @@ function verificationCore({readStaged,rights,evidence,reviewers,clock,digest}){
   if(heads.get(r.candidate.canonicalKey)!==id)return {state:"superseded",publishable:false};
   if(!receipt)return {state:"proposed",publishable:false};
   if(receipt.decision!=="synthetic-approved")return {state:"quarantined",reason:receipt.reasonCode,publishable:false};
+  const invalidate=reason=>{invalidations.set(id,reason);return {state:"quarantined",reason,publishable:false};};
+  if(invalidations.has(id))return {state:"quarantined",reason:invalidations.get(id),publishable:false};
   const t=now(),actor=reviewers.get(receipt.reviewer),a=assess(r,t);
-  if(!actor||actor.active!==true||actor.synthetic!==true||actor.role!=="ske_review")return {state:"quarantined",reason:"reviewer-revoked",publishable:false};
-  if(t>=receipt.validUntil||a.reason||a.evidenceHash!==receipt.evidenceHash)return {state:"quarantined",reason:a.reason??"review-stale-or-changed",publishable:false};
+  if(t<receipt.reviewedAt)return invalidate("clock-rollback");
+  if(!actor||actor.active!==true||actor.synthetic!==true||actor.role!=="ske_review")return invalidate("reviewer-revoked");
+  if(t>=receipt.validUntil||a.reason||a.evidenceHash!==receipt.evidenceHash)return invalidate(a.reason??"review-stale-or-changed");
   return {state:"synthetic-approved",receipt:copy(receipt),publishable:false};
  }
  return Object.freeze({register,review,status,getRevision:id=>revisions.has(id)?copy(revisions.get(id)):null,getReceipt:id=>receipts.has(id)?copy(receipts.get(id)):null});
