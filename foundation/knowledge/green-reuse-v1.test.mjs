@@ -14,6 +14,10 @@ function runGreenCases(make,fixture){
  test("wrong jurisdiction",()=>{let s=S();eq(s.g.reuse("doom",{...s.q,context:{...s.q.context,jurisdiction:"au"}}).state,"denied")});
  test("unregistered app",()=>{let s=S();eq(s.g.reuse("unknown",s.q).state,"denied")});
  test("app isolation",()=>{let s=S();eq(s.g.reuse("shine-ai",s.q).state,"miss")});
+ test("separately authorised cross-app reuse",()=>{let s=S();s.authoriseOther();eq(s.g.reuse("shine-ai",s.q).state,"synthetic-hit")});
+ test("pin generation mismatch",()=>{let s=S();s.pin().policyGeneration=2;eq(s.g.reuse("doom",s.q).state,"miss")});
+ test("pin canonical key mismatch",()=>{let s=S();s.pin().canonicalKey="science:other:en-AU:global:general";eq(s.g.reuse("doom",s.q).state,"miss")});
+ test("verification dependency failure",()=>{let s=S();s.breakVerification();eq(s.g.reuse("doom",s.q).state,"miss")});
  test("policy drift",()=>{let s=S();eq(s.g.reuse("doom",{...s.q,policyGeneration:2}).state,"denied")});
  test("no paid fallback",()=>{let s=S();eq(s.g.reuse("doom",{...s.q,modelBudget:1}).state,"denied");eq(s.g.metrics().modelCalls,0)});
  test("no embeddings",()=>{let s=S();eq(s.g.reuse("doom",{...s.q,embeddingBudget:1}).state,"denied")});
@@ -35,10 +39,11 @@ function testFixture(make,build){
  let t=100000;const context={locale:"en-AU",jurisdiction:"global",units:"metric",audience:"public",profile:"general"};
  const {verification,first,second,withdraw,withdrawOther}=build(()=>t);
  const policies=new Map(["doom","shine-ai"].map(app=>[app,{synthetic:true,active:true,publicReuse:true,generation:1}]));
- const pins=new Map([first,second].map(r=>["doom:"+r.canonicalKey,{...r,context,app:"doom",synthetic:true,validUntil:t+1000}]));
- const g=make({verification,policies,pins,clock:()=>t});
+ const pins=new Map([first,second].map(r=>["doom:"+r.canonicalKey,{...r,context,app:"doom",synthetic:true,policyGeneration:1,validUntil:t+1000}]));
+ let unavailable=false;const guarded={getRevision:id=>{if(unavailable)throw Error('offline');return verification.getRevision(id)},status:id=>verification.status(id)};
+ const g=make({verification:guarded,policies,pins,clock:()=>t});
  const q={scope:"public",synthetic:true,modelBudget:0,embeddingBudget:0,context,maxContextBytes:16384,policyGeneration:1,canonicalKey:first.canonicalKey,revisionId:first.revisionId,contentHash:first.contentHash};
- return {g,q,pin:()=>pins.get("doom:"+first.canonicalKey),withdraw,withdrawOther,expire:()=>t+=1001};
+ return {g,q,pin:()=>pins.get("doom:"+first.canonicalKey),withdraw,withdrawOther,expire:()=>t+=1001,authoriseOther:()=>pins.set("shine-ai:"+first.canonicalKey,{...pins.get("doom:"+first.canonicalKey),app:"shine-ai"}),breakVerification:()=>{unavailable=true}};
 }
 function nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,clock){
  const rights=new Map(),fixtures=new Map(),evidence=new Map(),reviewers=new Map([["reviewer-one",{synthetic:true,role:"ske_review",active:true}]]);
@@ -50,4 +55,4 @@ function nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalD
  for(let i=1;i<=2;i++){const uri="https://example.invalid/source-"+i,j=a.run(a.submit({assetUri:uri,conceptKey:"concept-"+i,dataClass:"synthetic-public",domain:"science",idempotencyKey:"job-"+i,locale:"en-AU",paidBudget:0,rightsId:"rights-"+i}).id);if(j.state!=="staged")throw Error("not staged");const r=v.register(j.id);const rows=["rights-"+i,"support-"+i].map((id,n)=>{let a=rights.get(id);const b={id:"ev-"+i+"-"+n,contentHash:r.contentHash,claimIndex:0,proposition:r.candidate.claims[0].proposition,sourceUri:a.assetUri,rightsId:id,proofHash:a.proofHash,attribution:a.attribution,locator:n===0?"fixture:1":"fixture:2",originGroup:"origin-"+n,stance:"support",observedAt:clock()-1,validUntil:clock()+10000,synthetic:true};return {...b,integrityHash:canonicalDigest(JSON.stringify(b))}});evidence.set(r.contentHash,rows);const receipt=v.review(r.id,"reviewer-one",{decision:"approve",reason:"Synthetic independent review",summarySupported:true,atomicClaims:true});if(receipt.decision!=="synthetic-approved")throw Error(receipt.reasonCode);pins.push({canonicalKey:r.candidate.canonicalKey,revisionId:r.id,contentHash:r.contentHash,evidenceHash:receipt.evidenceHash});}
  return {verification:v,first:pins[0],second:pins[1],withdraw:()=>{rights.get("rights-1").withdrawn=true},withdrawOther:()=>{rights.get("rights-2").withdrawn=true}};
 }
-test('SKE Green integrated synthetic acceptance',()=>{const cases=runGreenCases(createGreenKnowledgeAdapter,m=>testFixture(m,c=>nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,c)));if(cases.length!==24)throw Error('unexpected case count');console.log(cases.join('\n'));});
+test('SKE Green integrated synthetic acceptance',()=>{const cases=runGreenCases(createGreenKnowledgeAdapter,m=>testFixture(m,c=>nativeBuild(createAcquisitionEngine,createVerificationEngine,canonicalDigest,c)));if(cases.length!==28)throw Error('unexpected case count');console.log(cases.join('\n'));});
