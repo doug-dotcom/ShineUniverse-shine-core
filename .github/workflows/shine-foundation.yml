@@ -148,6 +148,10 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/grant-rnd-client-deny-v1.sql
       - name: Run grant/R&D explicit client deny tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/grant-rnd-client-deny-v1.test.sql
+      - name: Apply SKE isolated schema candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.candidate.sql
+      - name: Run SKE synthetic schema acceptance
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.test.sql
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
