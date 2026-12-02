@@ -44,6 +44,8 @@ function runVerificationCases(make,stageFactory,digest){
  test("review expires",()=>{let s=setup();s.approve();s.setTime(s.t+10000);eq(s.e.status(s.r.id).state,"quarantined")});
  test("revoked reviewer",()=>{let s=setup();s.approve();s.reviewers.get("reviewer-one").active=false;eq(s.e.status(s.r.id).reason,"reviewer-revoked")});
  test("changed evidence requires re-review",()=>{let s=setup();s.approve();s.evidence.set(s.r.contentHash,[s.a,s.b,s.makeEvidence({id:"evidence-c"})]);eq(s.e.status(s.r.id).state,"quarantined")});
+ test("observed withdrawal cannot resurrect approval",()=>{let s=setup();s.approve();s.rights.get("rights-b").withdrawn=true;eq(s.e.status(s.r.id).state,"quarantined");s.rights.get("rights-b").withdrawn=false;eq(s.e.status(s.r.id).state,"quarantined")});
+ test("clock rollback invalidates approval",()=>{let s=setup();s.approve();s.setTime(s.t-1);eq(s.e.status(s.r.id).reason,"clock-rollback")});
  test("review receipt immutable",()=>{let s=setup();let r=s.approve();r.decision="tampered";eq(s.e.getReceipt(s.r.id).decision,"synthetic-approved");denied(()=>s.approve(),"immutable-review")});
  test("duplicate revision idempotent",()=>{let s=setup();eq(s.e.register(s.staged.id).id,s.r.id)});
  test("revision requires exact predecessor and supersedes",()=>{let s=setup();s.approve();s.staged.revise();denied(()=>s.e.register(s.staged.id),"revision-conflict");let n=s.e.register(s.staged.id,{previous:s.r.id});eq(n.revision,2);eq(s.e.status(s.r.id).state,"superseded");eq(s.e.status(n.id).state,"proposed")});
@@ -57,4 +59,4 @@ function actualStageFactory(createAcquisitionEngine,{rights,fixture,req,clock}){
  stage();
  return {get id(){return id},read(key){const j=engine.getJob(key);return j?{jobState:j.state,author:"ske-synthetic-ingest",candidate:engine.getCandidate(j.candidateKey)}:null},revise(){fixture.draft.summary="Revised fictional explanation";stage()}};
 }
-test('SKE verification integrated synthetic acceptance',()=>{if(canonicalDigest('abc')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('SHA256 mismatch');const cases=runVerificationCases(createVerificationEngine,d=>actualStageFactory(createAcquisitionEngine,d),canonicalDigest);if(cases.length!==26)throw Error('unexpected case count');console.log(cases.join('\n'));});
+test('SKE verification integrated synthetic acceptance',()=>{if(canonicalDigest('abc')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('SHA256 mismatch');const cases=runVerificationCases(createVerificationEngine,d=>actualStageFactory(createAcquisitionEngine,d),canonicalDigest);if(cases.length!==28)throw Error('unexpected case count');console.log(cases.join('\n'));});
