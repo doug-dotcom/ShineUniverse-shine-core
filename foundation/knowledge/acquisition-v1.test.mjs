@@ -13,6 +13,7 @@ function runAcquisitionTests(createEngine){
  test("changed payload conflict",()=>{let e=E();e.submit(req());throws(()=>e.submit(req({conceptKey:"other"})),"idempotency-conflict")});
  test("content duplicate across jobs",()=>{let e=E();e.run(e.submit(req()).id);eq(e.run(e.submit(req({idempotencyKey:"job-two"})).id).state,"duplicate");eq(e.counts().candidates,1)});
  test("cross-concept exact duplicate",()=>{let e=E();e.run(e.submit(req()).id);eq(e.run(e.submit(req({idempotencyKey:"job-two",conceptKey:"other"})).id).state,"duplicate")});
+ test("duplicate with changed rights proof quarantined",()=>{let e=E();e.run(e.submit(req()).id);let a=rights.get(id);a.proofHash="b".repeat(64);eq(e.run(e.submit(req({idempotencyKey:"job-two"})).id).reason,"duplicate-provenance-conflict");a.proofHash="a".repeat(64)});
  test("changed concept requires revision",()=>{let e=E();e.run(e.submit(req()).id);let old=fixture.draft.summary;fixture.draft.summary="Changed synthetic explanation";eq(e.run(e.submit(req({idempotencyKey:"job-two"})).id).reason,"concept-revision-required");fixture.draft.summary=old});
  test("unknown rights quarantined",()=>{let e=E();eq(e.submit(req({rightsId:"missing"})).state,"quarantined")});
  test("withdrawal after queue",()=>{let e=E(),j=e.submit(req());rights.get(id).withdrawn=true;eq(e.run(j.id).state,"quarantined");rights.get(id).withdrawn=false});
@@ -34,4 +35,4 @@ function runAcquisitionTests(createEngine){
  test("zero provider calls and cost",()=>{let e=E();e.run(e.submit(req()).id);eq(e.counts().paidCost,0);eq(e.counts().providerCalls,0)});
  return passed;
 }
-test('SKE acquisition synthetic acceptance',()=>{const passed=runAcquisitionTests(createAcquisitionEngine);if(passed.length!==24)throw Error('unexpected case count');console.log(passed.join('\n'));});
+test('SKE acquisition synthetic acceptance',()=>{const passed=runAcquisitionTests(createAcquisitionEngine);if(passed.length!==25)throw Error('unexpected case count');console.log(passed.join('\n'));});
