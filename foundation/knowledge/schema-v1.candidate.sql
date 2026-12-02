@@ -26,6 +26,7 @@ create table knowledge.source_assessments(
  rights_id uuid primary key references knowledge.source_rights,
  reliability text not null check(reliability in ('primary','peer_reviewed','institutional','secondary','unverified')),
  licence_class text not null check(licence_class in ('cc0','cc-by','public-domain','written-permission','original','unknown','restricted','cc-by-nc','cc-by-nd','cc-by-sa')),
+ origin_group text check(origin_group ~ '^[a-z0-9][a-z0-9-]{0,79}$'),
  asset_scope text not null check(length(btrim(asset_scope)) between 1 and 1000),
  terms_uri text not null check(terms_uri ~ '^https://[^/@[:space:]]+(/[^[:space:]]*)?$' and length(terms_uri)<=2048),
  proof_hash text not null check(proof_hash ~ '^[0-9a-f]{64}$'),
@@ -39,7 +40,7 @@ create table knowledge.source_assessments(
  assessed_at timestamptz not null default now(),
  review_until timestamptz not null,
  check(review_until>assessed_at),
- check(disposition<>'approved' or (reliability in ('primary','peer_reviewed','institutional') and licence_class in ('cc0','cc-by','public-domain','written-permission','original') and acquisition_allowed and adaptation_allowed and redistribution_allowed and third_party_cleared and attribution_checked))
+ check(disposition<>'approved' or (reliability in ('primary','peer_reviewed','institutional') and licence_class in ('cc0','cc-by','public-domain','written-permission','original') and origin_group is not null and acquisition_allowed and adaptation_allowed and redistribution_allowed and third_party_cleared and attribution_checked))
 );
 create table knowledge.source_rights_withdrawals(
  rights_id uuid primary key references knowledge.source_rights,
@@ -58,6 +59,12 @@ create table knowledge.consumer_acknowledgements(app_id text not null check(app_
 create function knowledge.rights_eligible(p_id uuid,p_until timestamptz) returns boolean language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
  select exists(select 1 from knowledge.source_rights r join knowledge.source_assessments a on a.rights_id=r.id where r.id=p_id and r.commercial_allowed and r.territory='global' and length(btrim(r.attribution))>0 and r.valid_until>=p_until and r.valid_until>statement_timestamp() and a.disposition='approved' and a.review_until>=p_until and a.review_until>statement_timestamp() and not exists(select 1 from knowledge.source_rights_withdrawals w where w.rights_id=r.id))
 $$;
+-- Independent origin grouping is a rights-assessor attestation, not an ingest assertion.
+create function knowledge.claim_corroborated(p_claim uuid,p_until timestamptz) returns boolean language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
+ select count(distinct e.source_id)>=2 and count(distinct a.origin_group)>=2
+ from knowledge.evidence e join knowledge.source_assessments a on a.rights_id=e.rights_id
+ where e.claim_id=p_claim and e.stance='support' and knowledge.rights_eligible(e.rights_id,p_until)
+$$;
 create function knowledge.guard_write() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare v uuid;
 begin
@@ -72,13 +79,14 @@ begin
  if TG_TABLE_NAME='verification_decisions' then
    new.reviewed_at:=now();
    if new.disposition='approved' then
+   if new.policy_revision<>'ske-verification-v1' or not knowledge.claim_corroborated(new.claim_id,statement_timestamp()) then raise exception 'independent corroboration required' using errcode='23514'; end if;
    if not exists(select 1 from knowledge.evidence e join knowledge.source_rights r on r.id=e.rights_id where e.claim_id=new.claim_id and e.stance='support' and knowledge.rights_eligible(r.id,statement_timestamp())) or exists(select 1 from knowledge.evidence e where e.claim_id=new.claim_id and (e.stance='contradict' or not knowledge.rights_eligible(e.rights_id,statement_timestamp()))) then raise exception 'missing eligible support or unresolved contradiction' using errcode='23514'; end if;
    if not exists(select 1 from knowledge.claims c join knowledge.concept_versions cv on cv.id=c.version_id where c.id=new.claim_id and c.valid_until>now() and cv.author_role<>current_user and cv.classification in ('public','licensed','original')) then raise exception 'review ineligible' using errcode='23514'; end if;
    end if;
  end if;
  if TG_TABLE_NAME='publication_snapshots' then
    new.created_at:=now();
-   if not exists(select 1 from knowledge.concept_versions where id=v and classification in ('public','licensed','original')) or exists(select 1 from knowledge.revocation_events where version_id=v) or not exists(select 1 from knowledge.claims where version_id=v) or exists(select 1 from knowledge.claims c where c.version_id=v and (c.valid_until<new.valid_until or not exists(select 1 from knowledge.verification_decisions d where d.claim_id=c.id and d.disposition='approved') or not exists(select 1 from knowledge.evidence e join knowledge.source_rights r on r.id=e.rights_id where e.claim_id=c.id and e.stance='support' and knowledge.rights_eligible(r.id,new.valid_until)) or exists(select 1 from knowledge.evidence e where e.claim_id=c.id and (e.stance='contradict' or not knowledge.rights_eligible(e.rights_id,new.valid_until))))) then raise exception 'publication ineligible' using errcode='23514'; end if;
+   if not exists(select 1 from knowledge.concept_versions where id=v and classification in ('public','licensed','original')) or exists(select 1 from knowledge.revocation_events where version_id=v) or not exists(select 1 from knowledge.claims where version_id=v) or exists(select 1 from knowledge.claims c where c.version_id=v and (c.valid_until<new.valid_until or not knowledge.claim_corroborated(c.id,new.valid_until) or not exists(select 1 from knowledge.verification_decisions d where d.claim_id=c.id and d.disposition='approved' and d.policy_revision='ske-verification-v1') or not exists(select 1 from knowledge.evidence e join knowledge.source_rights r on r.id=e.rights_id where e.claim_id=c.id and e.stance='support' and knowledge.rights_eligible(r.id,new.valid_until)) or exists(select 1 from knowledge.evidence e where e.claim_id=c.id and (e.stance='contradict' or not knowledge.rights_eligible(e.rights_id,new.valid_until))))) then raise exception 'publication ineligible' using errcode='23514'; end if;
  end if;
  if TG_TABLE_NAME='revocation_events' then new.created_at:=now(); end if;
  return new;
@@ -136,6 +144,7 @@ revoke all on all sequences in schema knowledge from public,anon,authenticated,s
 revoke all on all functions in schema knowledge from public,anon,authenticated,service_role,ske_read;
 grant execute on function knowledge.guard_write() to ske_ingest,ske_review,ske_publish,ske_revoke;
 grant execute on function knowledge.rights_eligible(uuid,timestamptz) to ske_ingest,ske_review,ske_publish,ske_revoke;
+grant execute on function knowledge.claim_corroborated(uuid,timestamptz) to ske_ingest,ske_review,ske_publish,ske_revoke;
 grant execute on function knowledge.guard_rights_write() to ske_rights;
 reset role;
 commit;
