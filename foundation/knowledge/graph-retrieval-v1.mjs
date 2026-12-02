@@ -1,5 +1,5 @@
 // Offline graph/retrieval candidate. Synthetic sessions and trusted fixture indexes only.
-export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edges,clock,audit}){
+export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edges,edgeReviews,clock,audit}){
  const clone=x=>JSON.parse(JSON.stringify(x));
  const exact=(x,s)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===s.split(",").sort().join(",");
  const key=x=>typeof x==="string"&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(x);
@@ -33,12 +33,16 @@ export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edge
   const id=[e.app,e.from,e.to,e.type].join("|");if(edgeKeys.has(id))throw Error("duplicate-edge");edgeKeys.add(id);
   const k=e.app+":"+e.from;if(!adj.has(k))adj.set(k,[]);adj.get(k).push(clone(e));
  }
+ function reviewedEdge(e,t){
+  const r=edgeReviews.get(e.reviewReceipt);
+  return r?.synthetic===true&&r.active===true&&r.disposition==="approved"&&r.app===e.app&&r.from===e.from&&r.to===e.to&&r.fromRevision===e.fromRevision&&r.toRevision===e.toRevision&&r.type===e.type&&r.reviewer===e.reviewer&&Number.isSafeInteger(r.validUntil)&&r.validUntil>=e.validUntil&&r.validUntil>t;
+ }
  function bytes(x){let n=0;for(const ch of JSON.stringify(x)){const p=ch.codePointAt(0);n+=p<=127?1:p<=2047?2:p<=65535?3:4;}return n;}
  const no=()=>({state:"unavailable",synthetic:true,publishable:false});
  function admit(session,op,q){
   const t=clock(),s=sessions.get(session),p=s&&policies.get(s.app);
   if(!Number.isSafeInteger(t)||t<0||!s||s.synthetic!==true||s.active!==true||!Number.isSafeInteger(s.validUntil)||s.validUntil<=t||!p||p.synthetic!==true||p.active!==true||p.publicReuse!==true||!Number.isSafeInteger(p.generation)||s.policyGeneration!==p.generation||q.policyGeneration!==p.generation||q.scope!=="public"||q.synthetic!==true||q.modelBudget!==0||q.embeddingBudget!==0||!exact(q.context,"locale,jurisdiction,units,audience,profile")||Object.keys(context).some(k=>q.context[k]!==context[k])||!Array.isArray(s.capabilities)||!s.capabilities.includes(op)||!Number.isSafeInteger(q.maxContextBytes)||q.maxContextBytes<1||q.maxContextBytes>16384)return null;
-  return {app:s.app,t,generation:p.generation,session};
+  return {app:s.app,t,generation:p.generation,session,sessionUntil:s.validUntil};
  }
  function read(a,n){
   if(!n||n.app!==a.app)return null;
@@ -87,7 +91,7 @@ export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edge
     const current=queue.shift();if(current.level>=q.depth)continue;
     for(const e of adj.get(a.app+":"+current.n.canonicalKey)??[]){
      if(++visits>100||out.length>=q.limit)break;
-     if(e.validUntil<=a.t||e.fromRevision!==current.p.revisionId||seen.has(e.to))continue;
+     if(!reviewedEdge(e,a.t)||e.validUntil<=a.t||e.fromRevision!==current.p.revisionId||seen.has(e.to))continue;
      const target=byKey.get(a.app+":"+e.to);if(!target||target.revisionId!==e.toRevision)continue;
      const p=read(a,target);if(!p||f.seen.get(p.revisionId)?.invalid)continue;
      seen.add(e.to);items.push(p);out.push({from:e.from,to:e.to,fromRevision:e.fromRevision,toRevision:e.toRevision,type:e.type,reviewReceipt:e.reviewReceipt,reviewer:e.reviewer,kind:"editorial-association",factualProof:false,depth:current.level+1,validUntil:Math.min(e.validUntil,current.p.validUntil,p.validUntil)});
@@ -98,6 +102,7 @@ export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edge
   }
   if(op==="search"){
    if(!key(q.domain)||!domainByKey.has(q.domain)||typeof q.includeChildren!=="boolean"||!bound||q.cursor!==null&&typeof q.cursor!=="string")return no();
+   for(const [id,c] of cursors)if(c.expires<=a.t)cursors.delete(id);
    const signature=JSON.stringify([a.app,a.generation,q.domain,q.includeChildren,q.limit,q.maxContextBytes]);
    let offset=0;
    if(q.cursor!==null){const c=cursors.get(q.cursor);if(!c||c.signature!==signature||c.session!==session||c.expires<=a.t)return no();offset=c.offset;cursors.delete(q.cursor);}
@@ -113,7 +118,7 @@ export function createKnowledgeGraph({green,policies,sessions,nodes,domains,edge
   if(op==="revocations"){
    if(!bound||!Number.isSafeInteger(q.after)||q.after<0||q.after>f.delivered||q.after<f.ack)return no();
    const events=f.events.slice(q.after,q.after+q.limit),end=q.after+events.length,complete=end===f.events.length;
-   const result=finish(a,op,{state:"ok",events,through:end,checkpoint:complete?{through:end,checkedAt:a.t,validUntil:a.t+60000,generation:a.generation,synthetic:true}:null,synthetic:true,publishable:false},[],q.maxContextBytes);
+   const result=finish(a,op,{state:"ok",events,through:end,checkpoint:complete?{through:end,checkedAt:a.t,validUntil:Math.min(a.t+60000,a.sessionUntil),generation:a.generation,synthetic:true}:null,synthetic:true,publishable:false},[],q.maxContextBytes);
    if(result.state==="ok")f.delivered=Math.max(f.delivered,end);return result;
   }
   if(op==="ack"){
