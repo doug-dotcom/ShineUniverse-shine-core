@@ -54,6 +54,15 @@ create table knowledge.jobs(id uuid primary key, principal text not null, idempo
 create table knowledge.publication_snapshots(id uuid primary key, version_id uuid not null references knowledge.concept_versions, app_id text not null check(app_id='doom'), audience text not null check(audience='public'), territory text not null check(territory='global'), content_hash text not null check(content_hash ~ '^[0-9a-f]{64}$'), valid_until timestamptz not null, publisher_role name not null default current_user check(publisher_role='ske_publish'), created_at timestamptz not null default now(), unique(version_id,app_id,audience,content_hash), check(valid_until>created_at and valid_until<=created_at+interval '1 day'));
 create table knowledge.revocation_events(sequence bigint generated always as identity primary key, version_id uuid not null references knowledge.concept_versions, reason text not null check(reason in ('withdrawn','stale','disputed','rights','superseded')), created_at timestamptz not null default now());
 create table knowledge.consumer_acknowledgements(app_id text not null check(app_id='doom'), sequence bigint not null references knowledge.revocation_events(sequence), acknowledged_at timestamptz not null default now(), primary key(app_id,sequence));
+-- GO 08: bounded retrieval index candidates. No reader grants or runtime search route.
+create index ske_concepts_domain_key_idx on knowledge.concepts(domain_id,canonical_key);
+create index ske_claims_version_idx on knowledge.claims(version_id);
+create index ske_evidence_claim_idx on knowledge.evidence(claim_id,source_id,rights_id);
+create index ske_evidence_rights_idx on knowledge.evidence(rights_id);
+create index ske_relationships_from_idx on knowledge.relationships(from_concept,edge_type,to_concept);
+create index ske_relationships_to_idx on knowledge.relationships(to_concept);
+create index ske_revocations_version_idx on knowledge.revocation_events(version_id,sequence);
+create index ske_snapshots_app_version_idx on knowledge.publication_snapshots(app_id,version_id);
 -- Serialise per-version append/review/publish/revoke; immutable grants, no updates/deletes.
 -- Once a review exists the entire version's claim/evidence set is sealed.
 create function knowledge.rights_eligible(p_id uuid,p_until timestamptz) returns boolean language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
