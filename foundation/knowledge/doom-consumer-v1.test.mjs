@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {validCard,validateDeck} from './fixtures/doom-card-validator.pinned.mjs';
 import {createDoomConsumer} from './doom-consumer-v1.mjs';
 import {createKnowledgeGraph} from './graph-retrieval-v1.mjs';
 import {createGreenKnowledgeAdapter} from './green-reuse-v1.mjs';
@@ -8,6 +9,7 @@ function runDoomCases(make,fixture,digest){
  const names=[];const eq=(a,b)=>{if(a!==b)throw Error("expected "+b+" got "+a)};const test=(n,fn)=>{fn();names.push(n)};
  const S=()=>fixture(make,digest);
  test("synthetic transfer remains nonpublishable",()=>{let s=S();eq(s.c.importOne(s.get).state,"staged");let x=s.c.preview()[0];eq(x.publishable,false);eq(x.card.type,"knowledge");eq(x.card.contentBasis,"original_summary");eq(x.card.quoteText,null);eq(x.revisionId,s.get.revisionId)});
+ test("actual pinned Doom validator accepts projected synthetic card",()=>{let s=S();eq(s.c.importOne(s.get).state,"staged");const card=s.c.preview()[0].card;eq(validCard(card),true);eq(validateDeck([card]).length,1)});
  test("duplicate idempotent",()=>{let s=S();s.c.importOne(s.get);eq(s.c.importOne(s.get).state,"duplicate");eq(s.c.status().staged,1)});
  test("wrong revision held",()=>{let s=S();eq(s.c.importOne({...s.get,revisionId:"f".repeat(64)}).state,"held")});
  test("wrong hash held",()=>{let s=S();eq(s.c.importOne({...s.get,contentHash:"f".repeat(64)}).state,"held")});
@@ -64,4 +66,4 @@ function actualBuild(clock){
  const g=createKnowledgeGraph({green,policies,sessions,nodes,domains:[{key:"science",parent:null}],edges:[],edgeReviews:new Map(),clock,audit:()=>true});
  return {get:{canonicalKey:b.first.canonicalKey,revisionId:b.first.revisionId,contentHash:b.first.contentHash},withdraw:b.withdraw,call:(op,q)=>g.call("doom-session",op,q)};
 }
-test('SKE Doom consumer integrated synthetic acceptance',()=>{const cases=runDoomCases(createDoomConsumer,(m,d,c)=>consumerFixture(m,d,actualBuild,c),canonicalDigest);if(cases.length!==27)throw Error('unexpected case count');console.log(cases.join('\n'));});
+test('SKE Doom consumer integrated synthetic acceptance',()=>{const cases=runDoomCases(createDoomConsumer,(m,d,c)=>consumerFixture(m,d,actualBuild,c),canonicalDigest);if(cases.length!==28)throw Error('unexpected case count');console.log(cases.join('\n'));});
