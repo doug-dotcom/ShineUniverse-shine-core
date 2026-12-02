@@ -74,10 +74,10 @@ insert into foundation.access_grants(
   'vault.location.read',
   'travel.home-airport',
   '22222222-2222-4222-8222-222222222222',
-  '2026-09-01T00:00:00Z',
-  '2026-12-01T00:00:00Z',
+  (now() - interval '2 days'),
+  (now() + interval '60 days'),
   'explicit-user',
-  '2026-09-01T00:00:00Z'
+  (now() - interval '2 days')
 );
 
 do $$
@@ -110,7 +110,7 @@ insert into foundation.access_audit_events(
   'allow',
   'grant-match',
   '33333333-3333-4333-8333-333333333333',
-  '2026-09-26T06:00:00Z'
+  (now() - interval '1 day')
 );
 
 insert into foundation.access_audit_events(
@@ -126,7 +126,7 @@ insert into foundation.access_audit_events(
   '22222222-2222-4222-8222-222222222222',
   'deny',
   'scope-not-declared',
-  '2026-09-26T06:01:00Z'
+  (now() - interval '1 day' + interval '1 minute')
 );
 
 -- Revoke once: this must synchronously emit exactly one monotonic outbox event.
@@ -136,7 +136,7 @@ insert into foundation.grant_revocations(
   '99999999-9999-4999-8999-999999999999',
   '33333333-3333-4333-8333-333333333333',
   '11111111-1111-4111-8111-111111111111',
-  '2026-09-26T06:02:00Z',
+  (now() - interval '1 day' + interval '2 minutes'),
   'user-revoked'
 );
 
@@ -179,7 +179,7 @@ begin
       'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       '33333333-3333-4333-8333-333333333333',
       '11111111-1111-4111-8111-111111111111',
-      '2026-09-26T06:03:00Z',
+      (now() - interval '1 day' + interval '3 minutes'),
       'administrative'
     );
     raise exception 'duplicate revocation unexpectedly succeeded';
