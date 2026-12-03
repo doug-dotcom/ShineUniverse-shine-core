@@ -1,5 +1,9 @@
+import {createHash} from 'node:crypto';
+import {verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
 // Offline Doom consumer candidate; never wired to catalogue or live runtime.
-export function createDoomConsumer({graphCall,clock,digest,generation=1,existingCards=[]}){
+export function createDoomConsumer({graphCall,clock,transferTrust=null,generation=1,existingCards=[]}){
+ const digest=s=>createHash('sha256').update(s,'utf8').digest('hex');
+ const trust=transferTrust===null?null:{keyId:transferTrust.keyId,publicKey:transferTrust.publicKey};
  const clone=x=>JSON.parse(JSON.stringify(x)),hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x),bounded=(x,n)=>typeof x==="string"&&x.trim().length>0&&x.length<=n;
  const canon=x=>typeof x==="string"&&/^[a-z0-9-]{1,80}:[a-z0-9-]{1,80}:en-AU:global:general$/.test(x);
  const exact=(x,ks)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===ks.split(",").sort().join(",");
@@ -47,8 +51,10 @@ export function createDoomConsumer({graphCall,clock,digest,generation=1,existing
   if(!exact(q,"canonicalKey,revisionId,contentHash")||!canon(q.canonicalKey)||!hex(q.revisionId)||!hex(q.contentHash))return fail("invalid-request");
   const t=now();if(t===null)return fail("invalid-clock");
   if(sync().state!=="synced")return fail("checkpoint-unavailable");
-  const r=request("get",q),p=r?.item;
-  if(!p||p.canonicalKey!==q.canonicalKey||p.revisionId!==q.revisionId||p.contentHash!==q.contentHash)return fail("revision-unavailable");
+  const r=request("get",q),raw=r?.item;
+  if(!raw||raw.canonicalKey!==q.canonicalKey||raw.revisionId!==q.revisionId||raw.contentHash!==q.contentHash)return fail("revision-unavailable");
+  const p=trust?verifySyntheticTransfer(raw,{app:'doom',generation,keyId:trust.keyId},trust.publicKey):null;
+  if(!p){checkpoint=null;return fail('transfer-integrity');}
   const s=project(p,t);if(!s||revoked.has(q.revisionId))return fail("ineligible-projection");
   if(sync().state!=="synced"||!eligible(now())||revoked.has(q.revisionId)||s.validUntil<=lastTime)return fail("checkpoint-unavailable");
   const old=entries.get(q.revisionId);
