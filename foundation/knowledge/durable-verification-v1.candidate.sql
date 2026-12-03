@@ -176,6 +176,17 @@ begin
 end $$;
 -- Review roles remain trusted internal executors, not externally exposed workers.
 -- Seal mapped evidence/bindings on any attestation, including quarantined reviews.
+create function knowledge.guard_lineage() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+begin
+ if current_user<>'ske_ingest' or new.author_session<>session_user or not exists(
+ select 1 from knowledge.acquisition_candidates ac join knowledge.concept_versions v on v.id=new.version_id join knowledge.concepts co on co.id=v.concept_id
+ where ac.id=new.candidate_id and ac.canonical_key=co.canonical_key and ac.content_hash=v.content_hash
+ and exists(select 1 from knowledge.acquisition_jobs j where j.candidate_id=ac.id and j.state='staged')
+ and (new.predecessor_id is not distinct from (select p.id from knowledge.concept_versions p where p.concept_id=v.concept_id and p.revision=v.revision-1))
+ ) then raise exception 'lineage mismatch' using errcode='23514'; end if;
+ return new;
+end $$;
+create trigger durable_lineage_guard before insert on knowledge.revision_lineage for each row execute function knowledge.guard_lineage();
 create function knowledge.guard_durable_binding() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
  perform pg_advisory_xact_lock(hashtextextended(new.version_id::text,0));perform pg_advisory_xact_lock(74004::bigint);
@@ -202,13 +213,13 @@ create trigger durable_attestation_guard before insert on knowledge.durable_revi
 -- Existing legacy fixtures are intentionally separate; mapped revisions need the durable receipt.
 create function knowledge.guard_durable_receipt() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
- if exists(select 1 from knowledge.revision_lineage where version_id=new.version_id) and not exists(select 1 from knowledge.durable_review_attestations x where x.version_id=new.version_id and x.disposition='approved' and x.receipt_id=new.id and x.content_hash=new.content_hash and x.evidence_hash=knowledge.persisted_evidence_hash(new.version_id) and x.reviewer_session=session_user and x.valid_until=new.valid_until and x.attestation_hash=knowledge.durable_review_digest(x.version_id,x.content_hash,x.evidence_hash,x.reviewer_session,x.disposition,x.rationale,x.valid_until,x.receipt_id)) then raise exception 'durable review receipt required' using errcode='23514'; end if;
+ if exists(select 1 from knowledge.revision_lineage l join knowledge.concept_versions prior on prior.id=l.version_id join knowledge.concept_versions target on target.concept_id=prior.concept_id where target.id=new.version_id) and not exists(select 1 from knowledge.durable_review_attestations x where x.version_id=new.version_id and x.disposition='approved' and x.receipt_id=new.id and x.content_hash=new.content_hash and x.evidence_hash=knowledge.persisted_evidence_hash(new.version_id) and x.reviewer_session=session_user and x.valid_until=new.valid_until and x.attestation_hash=knowledge.durable_review_digest(x.version_id,x.content_hash,x.evidence_hash,x.reviewer_session,x.disposition,x.rationale,x.valid_until,x.receipt_id)) then raise exception 'durable review receipt required' using errcode='23514'; end if;
  return new;
 end $$;
 create trigger durable_receipt_gate before insert on knowledge.revision_receipts for each row execute function knowledge.guard_durable_receipt();
 create function knowledge.guard_durable_publication() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
- if exists(select 1 from knowledge.revision_lineage where version_id=new.version_id) and not exists(select 1 from knowledge.durable_review_attestations x where x.version_id=new.version_id and x.disposition='approved' and x.receipt_id=new.receipt_id and x.evidence_hash=knowledge.persisted_evidence_hash(new.version_id) and x.valid_until>=new.valid_until and x.attestation_hash=knowledge.durable_review_digest(x.version_id,x.content_hash,x.evidence_hash,x.reviewer_session,x.disposition,x.rationale,x.valid_until,x.receipt_id)) then raise exception 'durable publication denied' using errcode='23514'; end if; return new;
+ if exists(select 1 from knowledge.revision_lineage l join knowledge.concept_versions prior on prior.id=l.version_id join knowledge.concept_versions target on target.concept_id=prior.concept_id where target.id=new.version_id) and not exists(select 1 from knowledge.durable_review_attestations x where x.version_id=new.version_id and x.disposition='approved' and x.receipt_id=new.receipt_id and x.evidence_hash=knowledge.persisted_evidence_hash(new.version_id) and x.valid_until>=new.valid_until and x.attestation_hash=knowledge.durable_review_digest(x.version_id,x.content_hash,x.evidence_hash,x.reviewer_session,x.disposition,x.rationale,x.valid_until,x.receipt_id)) then raise exception 'durable publication denied' using errcode='23514'; end if; return new;
 end $$;
 create trigger durable_publication_gate before insert on knowledge.publication_snapshots for each row execute function knowledge.guard_durable_publication();
 create function knowledge.durable_status(p_version uuid) returns text language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
@@ -224,7 +235,7 @@ grant execute on function knowledge.now_ms(),knowledge.evidence_body(uuid,text,i
 grant execute on function knowledge.promote_acquisition(uuid,uuid),knowledge.append_corroboration(uuid,int,uuid,text,text) to ske_ingest;
 grant execute on function knowledge.durable_review_input(uuid),knowledge.persist_review(uuid,text,text,text,text,boolean,boolean),knowledge.guard_durable_receipt() to ske_review;
 grant execute on function knowledge.guard_durable_publication() to ske_publish;
-grant execute on function knowledge.guard_durable_binding() to ske_ingest;
+grant execute on function knowledge.guard_durable_binding(),knowledge.guard_lineage() to ske_ingest;
 grant execute on function knowledge.guard_durable_attestation() to ske_review;
 reset role;
 commit;
