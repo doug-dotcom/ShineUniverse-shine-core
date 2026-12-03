@@ -98,6 +98,7 @@ do $$ begin
 end $$;
 set local role ske_review;
 do $$ begin
+ begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until,issuer_session) select '00000000-0000-4000-8000-000000000014',id,content_hash,knowledge.review_manifest_digest(id),knowledge.receipt_digest('00000000-0000-4000-8000-000000000014',id,content_hash,knowledge.review_manifest_digest(id),current_user,'forged-session','ske-verification-v1',now()+interval '2 hours'),'ske-verification-v1',now()+interval '2 hours','forged-session' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'forged issuer session accepted'; exception when check_violation then null; end;
  begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until) select '00000000-0000-4000-8000-000000000014',id,content_hash,knowledge.review_manifest_digest(id),repeat('f',64),'ske-verification-v1',now()+interval '2 hours' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'arbitrary receipt digest accepted'; exception when check_violation then null; end;
  begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until) select '00000000-0000-4000-8000-000000000014',id,content_hash,repeat('f',64),knowledge.receipt_digest('00000000-0000-4000-8000-000000000014',id,content_hash,repeat('f',64),current_user,session_user,'ske-verification-v1',now()+interval '2 hours'),'ske-verification-v1',now()+interval '2 hours' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'altered manifest accepted'; exception when check_violation then null; end;
 end $$;
@@ -112,8 +113,9 @@ end $$;
 insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id)
  select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003';
 do $$ begin
- begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('d',64),now()+interval '3 days'); raise exception 'expired rights allowed'; exception when check_violation then null; end;
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '3 days','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'expired rights allowed'; exception when check_violation then null; end;
 end $$;
+savepoint supersession_fixture;
 set local role ske_ingest;
 insert into knowledge.concept_versions(id,concept_id,revision,locale,classification,summary,content_hash)
  values ('00000000-0000-4000-8000-000000000015','00000000-0000-4000-8000-000000000002',2,'en-AU','quarantined','New synthetic revision',repeat('d',64));
@@ -121,17 +123,18 @@ set local role ske_publish;
 do $$ begin
  begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'superseded version published'; exception when check_violation then null; end;
 end $$;
+rollback to supersession_fixture;
 set local role ske_rights;
 insert into knowledge.source_rights_withdrawals(rights_id,reason) values('00000000-0000-4000-8000-000000000006','synthetic withdrawal');
 set local role ske_publish;
 do $$ begin
- begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('f',64),now()+interval '1 hour'); raise exception 'withdrawn rights publication succeeded'; exception when check_violation then null; end;
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'withdrawn rights publication succeeded'; exception when check_violation then null; end;
 end $$;
 set local role ske_revoke;
 insert into knowledge.revocation_events(version_id,reason) values('00000000-0000-4000-8000-000000000003','withdrawn');
 set local role ske_publish;
 do $$ begin
- begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('e',64),now()+interval '1 hour'); raise exception 'revoked publication succeeded'; exception when check_violation then null; end;
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'revoked publication succeeded'; exception when check_violation then null; end;
 end $$;
 reset role;
 rollback;
