@@ -88,6 +88,8 @@ create function knowledge.withdraw_reviewer_key(k text,r text) returns boolean l
 begin insert into knowledge.reviewer_key_revocations(key_id,reason) values(k,r);return true;end $$;
 revoke all on knowledge.executor_grants,knowledge.executor_grant_revocations,knowledge.executor_admissions,knowledge.executor_outcomes from public,anon,authenticated,service_role,ske_read,ske_publish,ske_rights;
 revoke all on all functions in schema knowledge from public,anon,authenticated,service_role,ske_read;
+-- Clock helper is required by all admitted executor roles; no data privileges added.
+grant execute on function knowledge.now_ms() to ske_queue,ske_ingest,ske_review,ske_graph_admin,ske_revoke,ske_graph,ske_doom_store;
 grant execute on function knowledge.guard_executor_grant() to ske_graph_admin;
 grant execute on function knowledge.guard_executor_revocation() to ske_revoke;
 grant execute on function knowledge.executor_grant_current(uuid),knowledge.guard_executor_admission(),knowledge.guard_executor_outcome(),knowledge.admit_executor(uuid,uuid,text,text,uuid,uuid,uuid,uuid,text,int),knowledge.finish_executor(uuid,text,text) to ske_queue,ske_ingest,ske_review,ske_graph_admin,ske_revoke,ske_graph,ske_doom_store;
