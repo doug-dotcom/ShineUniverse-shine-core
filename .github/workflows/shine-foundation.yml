@@ -880,6 +880,10 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/staging-readiness-v1.test.mjs
+      - name: SKE native Doomosity commercial review prerequisites
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/doom-commercial-v1.test.mjs
 
   audit-revocation-operations:
     runs-on: ubuntu-latest
