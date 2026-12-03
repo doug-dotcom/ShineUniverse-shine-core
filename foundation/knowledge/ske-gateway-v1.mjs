@@ -27,6 +27,25 @@ export function signSyntheticGatewayRequest(body,privateKey){
  if(privateKey?.type!=='private'||privateKey.asymmetricKeyType!=='ed25519')throw Error('synthetic signing key required');
  return {...body,signature:sign(null,bytes(body),privateKey).toString('hex')};
 }
+// Server-bound executor: only exact, parameterised SKE operations, never arbitrary app SQL.
+export function createScopedGatewayExecutor({query,app,generation}){
+ if(typeof query!=='function'||!Object.hasOwn(apps,app)||!int(generation)||generation<1)throw Error('invalid scoped executor');
+ const allowed=new Map([
+ ['select knowledge.consume_gateway_nonce($1,$2,$3,$4,$5) as result',5],
+ ['select knowledge.graph_bundle($1,$2,$3,$4,$5,$6,$7) as result',7],
+ ['select knowledge.register_revocation_exposure($1,$2,$3,$4) as result',4],
+ ['select knowledge.revocation_page($1,$2,$3,$4) as result',4],
+ ['select knowledge.ack_revocations($1,$2,$3) as result',3]
+ ]);
+ return async(sql,params)=>{
+ if(!allowed.has(sql)||!Array.isArray(params)||params.length!==allowed.get(sql)||params[0]!==app||params[1]!==generation)throw Error('executor scope denied');
+ return query(sql,params);
+ };
+}
+function keyFingerprint(key){return createHash('sha256').update(key.export({type:'spki',format:'der'})).digest('hex')}
+function samePrincipal(a,b){
+ return a?.synthetic===true&&a.active===true&&['app','appId','shineId','sessionId','credentialId','generation','keyId'].every(k=>a[k]===b[k])&&a.publicKey?.type==='public'&&a.publicKey.asymmetricKeyType==='ed25519'&&keyFingerprint(a.publicKey)===keyFingerprint(b.publicKey);
+}
 export function createGatewayNonceConsumer({query}){
  if(typeof query!=='function')throw Error('trusted scoped executor required');
  return async({app,generation,nonce,requestHash,expiresAt})=>{
@@ -77,8 +96,14 @@ export function createSkeGateway({adapters,resolvePrincipal,resolveCapability,co
   if(!out||out.state==='unavailable'||clock()>=r.expiresAt||!await capability())return no();
   // Re-evaluate identity/grants/Defence and persist a second audit before releasing any result.
   const current=await resolvePrincipal({verifiedApp,identity,app:r.app});
-  if(!current||current.active!==true||current.generation!==p.generation||current.keyId!==p.keyId||current.publicKey!==p.publicKey||current.validUntil<r.expiresAt)return no();
+  if(!samePrincipal(current,p)||!int(current.validUntil)||current.validUntil<r.expiresAt)return no();
   if((await authorize()).status!=='allowed'||clock()>=r.expiresAt)return no();
+  if(r.operation==='revocations'||r.operation==='ack'){
+   if(!exact(out,'contract,kind,app,generation,nonce,keyId,payload,signature')||out.contract!=='ske-revocation-v1'||out.kind!==(r.operation==='revocations'?'page':'ack')||out.app!==r.app||out.generation!==r.generation||out.nonce!==r.payload.nonce||typeof out.signature!=='string'||!/^[0-9a-f]{128}$/.test(out.signature))return no();
+  }else{
+   const expected={get:'state,item,synthetic,publishable',search:'state,items,cursor,synthetic,publishable',traverse:'state,root,edges,synthetic,publishable'};
+   if(!exact(out,expected[r.operation])||out.state!=='ok'||out.synthetic!==true||out.publishable!==false)return no();
+  }
   if(Buffer.byteLength(JSON.stringify(out),'utf8')>20000)return no();
   return JSON.parse(JSON.stringify(out));
  }catch{return no()}
