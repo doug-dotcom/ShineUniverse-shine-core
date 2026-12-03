@@ -52,7 +52,7 @@ begin
  perform pg_advisory_xact_lock(74004::bigint);
  if tg_table_name='source_rights_withdrawals' then insert into knowledge.revocation_outbox(kind,subject) values('rights',new.rights_id::text);
  elsif tg_table_name='revocation_events' then insert into knowledge.revocation_outbox(kind,subject) values('revision',new.version_id::text);
- elsif tg_table_name='concept_versions' and new.revision>1 then insert into knowledge.revocation_outbox(kind,subject) values('supersession',new.concept_id::text);
+ elsif tg_table_name='concept_versions' then if new.revision>1 then insert into knowledge.revocation_outbox(kind,subject) values('supersession',new.concept_id::text);end if;
  elsif tg_table_name='edge_withdrawals' then insert into knowledge.revocation_outbox(kind,subject) values('edge',new.edge_id::text);
  elsif tg_table_name='graph_app_grants' then insert into knowledge.revocation_outbox(kind,subject) values('policy',new.app||':'||new.generation::text);
  end if;return new;
