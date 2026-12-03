@@ -1,3 +1,4 @@
+import {createCorrectionIntakeAdapter} from './correction-intake-v1.mjs';
 import {createDurableRevocationService,createRevocationGuard} from './durable-revocation-v1.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -121,14 +122,16 @@ function correctedPayload(suffix){
 function hash(p){return createVerificationEngine({readStaged:()=>({jobState:'staged',author:'ske-synthetic-ingest',candidate:p}),rights:new Map(),evidence:new Map(),reviewers:new Map(),clock:()=>1000}).register('correction').contentHash}
 const payload=correctedPayload('one'),digest=hash(payload);
 const intent=(h=digest,prev=a.version,reason='Synthetic correction',who=author)=>run('select knowledge.request_correction('+[literal(prev),literal(ids[0]),literal(rightsIds[0]),literal(h),"'postgres'",literal(reason)].join(',')+');','ske_ingest',who);
-const id=intent();
+const correction=createCorrectionIntakeAdapter({ingestQuery:bridge('ske_ingest',author),queueQuery:bridge('ske_queue',null)});
+const id=await correction.request({predecessorId:a.version,sourceId:ids[0],rightsId:rightsIds[0],expectedHash:digest,queuePrincipal:'postgres',reason:'Synthetic correction'});
+check(id===intent(),'parameterised correction adapter binds exact intent');
 check(intent()===id,'exact correction intent retry idempotent');
 await denied(()=>intent(digest,a.version,'Changed reason'),'altered intent replay denied');
 await denied(()=>intent(a.hash),'unchanged canonical content denied');
 await denied(()=>run('select knowledge.request_correction('+[literal(a.version),literal(ids[0]),literal(rightsIds[0]),literal(digest),"'postgres'","'Unauthorized'"].join(',')+');','ske_review',reviewer),'review role cannot create correction intent');
 const submit=(i,k,budget=0)=>row('select row_to_json(j) from knowledge.submit_correction('+[literal(i),literal(k),budget].join(',')+') j;','ske_queue');
 await denied(()=>submit(id,'paid-correction',1),'paid correction denied');
-const j=submit(id,'correction-job');
+const j=await correction.submit({intentId:id,idempotencyKey:'correction-job'});
 check(submit(id,'correction-job').id===j.id,'correction queue retry idempotent');
 await denied(()=>submit(id,'changed-job'),'same intent with different job key denied');
 const lease=()=>row('select row_to_json(j) from knowledge.claim_acquisition(1,60) j;','ske_queue');
@@ -142,7 +145,12 @@ const ordinary=row('select row_to_json(j) from knowledge.submit_acquisition('+[l
 const ol=lease();check(ol.id===ordinary.id&&finish(ol,correctedPayload('ordinary')).state==='quarantined','ordinary same-key change remains quarantined');
 await denied(()=>adapter.promote(staged.candidate_id),'correction cannot promote without exact predecessor');
 await denied(()=>adapter.promote(staged.candidate_id,b.version),'wrong predecessor denied');
+const rivalPayload=correctedPayload('rival'),rivalIntent=intent(hash(rivalPayload)),rival=submit(rivalIntent,'rival-correction'),rl=lease();
+check(rl.id===rival.id,'competing correction candidate leased');
+const rivalCandidate=finish(rl,rivalPayload);
+check(rivalCandidate.state==='staged','competing correction candidate staged without changing history');
 const corrected=await adapter.promote(staged.candidate_id,a.version);
+await denied(()=>adapter.promote(rivalCandidate.candidate_id,a.version),'stale competing correction cannot supersede new head');
 check(await make().promote(staged.candidate_id,a.version)===corrected,'correction promotion durable replay');
 check(await adapter.status(a.version)==='superseded'&&await adapter.status(corrected)==='proposed','promotion supersedes old approval but new remains proposed');
 check((await first.sync()).state==='synced'&&(await first.preview()).length===0,'signed supersession revokes original snapshot');
