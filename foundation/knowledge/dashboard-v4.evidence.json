@@ -1,0 +1,134 @@
+{
+  "contract": "ske-dashboard-v4-shelf-evidence",
+  "observedAt": "2026-12-03T07:27:10.2369304Z",
+  "project": "Shine Knowledge Engine",
+  "branch": "build/ske-tgs-001-20261202",
+  "pr": 215,
+  "verifiedImplementation": {
+    "head": "f4a0e5f1ccc218ab6369c0f200bfa59fa584b493",
+    "foundationRunId": 47057039395,
+    "defenceRunId": 47057039327,
+    "persistenceJobId": 144082904439,
+    "contractsJobId": 144082904808,
+    "foundation": "success",
+    "defence": "success",
+    "persistence": "success"
+  },
+  "development": {
+    "tgs001": {
+      "addressed": 10,
+      "total": 10
+    },
+    "tgs002": {
+      "addressed": 10,
+      "total": 10
+    },
+    "tgs003": {
+      "addressed": 10,
+      "total": 10
+    }
+  },
+  "engineering": {
+    "state": "offline-accepted",
+    "internalCases": {
+      "passed": 755,
+      "total": 755,
+      "unknown": 0
+    },
+    "sprintCases": [
+      152,
+      267,
+      336
+    ],
+    "tgs003Cases": {
+      "corrections": 38,
+      "signedReview": 35,
+      "executor": 33,
+      "scalableRevocation": 44,
+      "recovery": 39,
+      "capacityEvidence": 8,
+      "restore": 38,
+      "stagingContract": 28,
+      "stagingIntegration": 33,
+      "commercial": 34,
+      "finalLifecycle": 6
+    },
+    "databaseCandidateTables": 47,
+    "heldNologinRoles": 11
+  },
+  "capacity": {
+    "foundationObservedAt": "2026-12-03T05:07:24Z",
+    "foundationBytes": 2635361427,
+    "knowledgeSchemaExists": false,
+    "hostedCapacityBytes": null,
+    "computeHeadroom": null,
+    "simplified": {
+      "records": 200000,
+      "fixture": "simplified-unlogged-canonical-pin",
+      "millionStage": "safely-skipped"
+    },
+    "fullSchema": {
+      "records": 16,
+      "claims": 32,
+      "evidenceRows": 64,
+      "signedReceipts": 16,
+      "pins": 16,
+      "snapshots": 16,
+      "pages": 37,
+      "acks": 37,
+      "dbGrowthBytes": 933888,
+      "indexGrowthBytes": 147456,
+      "walBytes": 1534392,
+      "withdrawnRecords": 16,
+      "withdrawalMs": 1849.344084,
+      "fixture": "actual-logged-synthetic-reviewed-pipeline",
+      "millionCompleteRecordsProven": false
+    }
+  },
+  "recovery": {
+    "tables": 47,
+    "staleArchiveBytes": 886234,
+    "currentArchiveBytes": 893431,
+    "restartMs": 1025.385812,
+    "currentRestoreMs": 368.194678,
+    "staleRestoreMs": 443.027624,
+    "interruptedRejectMs": 156.678864,
+    "staleDetectionMs": 100.136802,
+    "recoveryMs": 1876.393435,
+    "cleanup": true,
+    "externalFloor": "same-runner-separate-from-database",
+    "productionRto": null,
+    "productionRpo": null
+  },
+  "knowledge": {
+    "verifiedProductionConcepts": null,
+    "publishedProductionSnapshots": null,
+    "target": 1000000
+  },
+  "shelf": {
+    "state": "shelved",
+    "nextAction": "Titan 1 owner-authorised operational prerequisites only",
+    "activeSprint": false
+  },
+  "productionState": "HOLD",
+  "liveRegistration": false,
+  "commercialApproval": false,
+  "stagingAuthority": false,
+  "spend": {
+    "additionalInfrastructureAuthorised": 0,
+    "incrementalCiBilling": null,
+    "representativeSavings": null,
+    "incrementalHostedCost": null
+  },
+  "releaseHolds": [
+    "SKE-T1-001",
+    "SKE-T1-002",
+    "SKE-T1-003",
+    "SKE-T1-004",
+    "SKE-T1-005",
+    "SKE-T1-006",
+    "SKE-T1-007",
+    "SKE-T1-008"
+  ],
+  "note": "Point-in-time operator evidence for exact tested implementation, not certification of later shelfing metadata commits, live Dashboard, or current production capacity. No self-authorising runtime."
+}
