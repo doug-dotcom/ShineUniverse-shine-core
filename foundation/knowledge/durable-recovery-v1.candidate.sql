@@ -119,5 +119,33 @@ revoke all on knowledge.gateway_nonce_archive,knowledge.doom_history_archive,kno
 revoke all on function knowledge.guard_nonce_archive(),knowledge.guard_nonce_delete(),knowledge.archive_nonces(text,int,int),knowledge.guard_doom_archive(),knowledge.guard_doom_history_delete(),knowledge.compact_doom_history(int,int),knowledge.recovery_anchor_load(text,int),knowledge.recovery_anchor_commit(text,int,jsonb) from public,anon,authenticated,service_role,ske_read;
 grant execute on function knowledge.guard_nonce_archive(),knowledge.guard_nonce_delete(),knowledge.archive_nonces(text,int,int),knowledge.recovery_anchor_load(text,int),knowledge.recovery_anchor_commit(text,int,jsonb) to ske_graph;
 grant execute on function knowledge.guard_doom_archive(),knowledge.guard_doom_history_delete(),knowledge.compact_doom_history(int,int) to ske_doom_store;
+create or replace function knowledge.doom_commit_page(g int,p_ordinal int,p jsonb) returns uuid language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+declare prev bigint; n int; result uuid;
+begin
+ perform pg_advisory_xact_lock(74006::bigint);
+ if not knowledge.doom_store_scope(g) or p->>'contract' is distinct from 'ske-revocation-v1' or p->>'kind' is distinct from 'page' or p->>'app' is distinct from 'doom' or (p->>'generation')::int is distinct from g or p->>'signature' !~ '^[0-9a-f]{128}$' then raise exception 'page scope' using errcode='23514';end if;
+ select greatest(coalesce((select max(ordinal) from knowledge.doom_sync_pages where generation=g),0),coalesce((select max(ordinal) from knowledge.doom_history_archive where generation=g),0)) into n;
+ select greatest(coalesce((select max(through_seq) from knowledge.doom_sync_pages where generation=g),0),coalesce((select max(through_seq) from knowledge.doom_history_archive where generation=g),0)) into prev;
+ if exists(select 1 from knowledge.doom_history_archive where generation=g and nonce=p->>'nonce') or p_ordinal<>n+1 or (p->'payload'->>'after')::bigint is distinct from prev or (p->'payload'->>'through')::bigint is distinct from prev+jsonb_array_length(p->'payload'->'events') then raise exception 'page conflict' using errcode='23514';end if;
+ insert into knowledge.doom_sync_pages(generation,ordinal,after_seq,through_seq,envelope,nonce) values(g,p_ordinal,prev,(p->'payload'->>'through')::bigint,p,p->>'nonce') returning id into result;return result;
+end $$;
+create or replace function knowledge.doom_stage_snapshot(g int,k text,r text,prev text,p text,h text) returns text language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+declare old knowledge.doom_snapshots; head text; b jsonb;
+begin
+ perform pg_advisory_xact_lock(74006::bigint);
+ if not knowledge.doom_store_scope(g) or h is distinct from encode(sha256(convert_to(p,'UTF8')),'hex') then raise exception 'snapshot digest' using errcode='23514';end if;
+ b:=p::jsonb;
+ if b->>'canonicalKey' is distinct from k or b->>'revisionId' is distinct from r or b->>'previousRevision' is distinct from prev or b->'synthetic' is distinct from 'true'::jsonb or b->'publishable' is distinct from 'false'::jsonb or (b->>'generation')::int is distinct from g then raise exception 'snapshot scope' using errcode='23514';end if;
+ select * into old from knowledge.doom_snapshots where generation=g and revision_id=r;
+ if found then if old.snapshot_hash<>h then raise exception 'snapshot conflict' using errcode='23514';end if;return 'duplicate';end if;
+ select s.revision_id into head from knowledge.doom_snapshots s where s.generation=g and s.canonical_key=k and not exists(select 1 from knowledge.doom_snapshots n where n.generation=g and n.previous_revision=s.revision_id);
+ if head is distinct from prev then raise exception 'replacement conflict' using errcode='23514';end if;
+ if prev is not null and not exists(select 1 from (select generation,envelope from knowledge.doom_sync_pages union all select generation,envelope from knowledge.doom_history_archive) d cross join lateral jsonb_array_elements(d.envelope->'payload'->'events') e where d.generation=g and e->>'kind'='revision' and e->>'externalId'=prev) then raise exception 'predecessor not revoked' using errcode='23514';end if;
+ if (select count(*) from knowledge.doom_snapshots where generation=g)>=1000 then raise exception 'snapshot capacity' using errcode='23514';end if;
+ insert into knowledge.doom_snapshots(generation,canonical_key,revision_id,previous_revision,snapshot_json,snapshot_hash) values(g,k,r,prev,p,h);return 'staged';
+end $$;
+create or replace function knowledge.doom_store_load(g int) returns jsonb language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
+ select case when knowledge.doom_store_scope(g) then jsonb_build_object('pages',coalesce((select jsonb_agg(to_jsonb(p) order by ordinal) from (select id,generation,principal,ordinal,after_seq,through_seq,envelope,nonce from knowledge.doom_sync_pages where generation=g union all select id,generation,principal,ordinal,after_seq,through_seq,envelope,nonce from knowledge.doom_history_archive where generation=g)p),'[]'::jsonb),'acks',coalesce((select jsonb_agg(to_jsonb(a)) from (select generation,principal,page_id,envelope from knowledge.doom_sync_acks where generation=g union all select generation,principal,id as page_id,ack_envelope as envelope from knowledge.doom_history_archive where generation=g)a),'[]'::jsonb),'snapshots',coalesce((select jsonb_agg(to_jsonb(s)) from knowledge.doom_snapshots s where generation=g),'[]'::jsonb)) end
+$$;
 reset role;
 commit;
