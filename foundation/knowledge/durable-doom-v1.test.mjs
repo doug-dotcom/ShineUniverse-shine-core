@@ -134,12 +134,18 @@ const second=makeConsumer();check((await second.importOne(q2)).state==='staged',
 check((await second.preview()).length===2,'two validated cards recovered');
 check((await second.importOne(exactQ,{previousRevision:q2.revisionId})).state==='held','wrong predecessor replacement denied');
 const stored=(await store().load()).snapshots[0];
+const original=JSON.parse(stored.snapshot_json);
+await denied(()=>store().stage({...original,card:{...original.card,body:'Synthetic changed projection'}}),'conflicting immutable snapshot denied');
+const replacement=await transport.retrieve('get',exactQ);
+check(replacement.item.revisionId===original.revisionId,'exact persistent revision identity retained');
+
 const tampered=makeConsumer(transport,{...store(),load:async()=>{const db=await store().load();db.snapshots[0].snapshot_json=db.snapshots[0].snapshot_json.replace('Synthetic summary','Altered summary');return db}});
 check((await tampered.sync()).state==='held'&&(await tampered.preview()).length===0,'stored payload tampering fails closed');
 await denied(()=>run('update knowledge.doom_snapshots set snapshot_hash=repeat(\'f\',64);','ske_doom_store',actor),'immutable snapshot mutation denied');
 await denied(()=>run('select * from knowledge.doom_snapshots;','ske_graph',actor),'graph role cannot read consumer store');
 await denied(()=>run('select * from knowledge.doom_snapshots;','anon'),'anonymous store denied');
-check(run('select knowledge.doom_store_load(6);','ske_doom_store','ske_rev_fixture_ai')==='','cross app store denied');
+await denied(()=>run('select knowledge.doom_store_load(6);','ske_doom_store','ske_rev_fixture_ai'),'cross app principal cannot assume store role');
+check(run('select knowledge.doom_store_load(5);','ske_doom_store',actor)==='','other generation store denied');
 const stale=makeConsumer();check((await stale.sync()).state==='synced','fresh checkpoint established');
 offset=61000;check((await stale.preview()).length===0,'stale checkpoint suppresses cards');offset=0;
 run("insert into knowledge.source_rights_withdrawals(rights_id,reason) values("+literal(rightsIds[1])+",'Synthetic Doom withdrawal');",'ske_rights');
