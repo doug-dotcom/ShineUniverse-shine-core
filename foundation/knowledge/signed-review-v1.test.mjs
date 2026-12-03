@@ -1,0 +1,177 @@
+import {createSignedReviewAdapter,reviewerFingerprint,verifyIndividualReview,signIndividualReview} from './signed-review-v1.mjs';
+import {createCorrectionIntakeAdapter} from './correction-intake-v1.mjs';
+import {createDurableRevocationService,createRevocationGuard} from './durable-revocation-v1.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createDoomSnapshotStore,createDurableDoomConsumer} from './durable-doom-v1.mjs';
+import {validCard} from './fixtures/doom-card-validator.pinned.mjs';
+import {createSkeGateway,createScopedGatewayExecutor,createGatewayNonceConsumer,signSyntheticGatewayRequest} from './ske-gateway-v1.mjs';
+import {generateKeyPairSync,randomBytes} from 'node:crypto';
+import {verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
+import {createDurableGraphAdapter,persistentRevisionId} from './durable-graph-v1.mjs';
+import {execFileSync} from 'node:child_process';
+import {createDurableVerificationAdapter} from './durable-verification-v1.mjs';
+import {createAcquisitionEngine} from './acquisition-v1.mjs';
+import {createVerificationEngine,canonicalDigest} from './verification-v1.mjs';
+if(process.env.SKE_DISPOSABLE_POSTGRES!=='1'||process.env.PGHOST!=='localhost'||process.env.PGDATABASE!=='postgres'||process.env.PGUSER!=='postgres')throw Error('disposable PostgreSQL required');
+const args=['-X','-qAt','-v','ON_ERROR_STOP=1'];
+const literal=x=>x===null?'null':typeof x==='number'||typeof x==='boolean'?String(x):"'"+String(x).replaceAll("'","''")+"'";
+const run=(sql,role='postgres',actor=null)=>execFileSync('psql',args,{input:(actor?'set session authorization '+actor+';\n':'')+'set role '+role+';\n'+sql,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,stdio:['pipe','pipe','pipe']}).trim();
+const row=(sql,role,actor)=>JSON.parse(run(sql,role,actor));
+let count=0;const check=(b,name)=>{if(!b)throw Error(name);count++;console.log('PASS '+name)};
+const denied=async(f,name)=>{let ok=false;try{await f()}catch(e){ok=true}check(ok,name)};
+const author='ske_sign_fixture_author',reviewer='ske_sign_fixture_reviewer';
+run('create role '+author+' nologin; create role '+reviewer+' nologin; grant ske_ingest,ske_review to '+author+'; grant ske_review to '+reviewer+';');
+const ids=['00000000-0000-4000-8000-000000000801','00000000-0000-4000-8000-000000000802'];
+const rightsIds=['00000000-0000-4000-8000-000000000811','00000000-0000-4000-8000-000000000812'];
+const uris=['https://example.invalid/signed-original','https://example.invalid/signed-support'];
+const proof='a'.repeat(64);
+for(let i=0;i<2;i++){
+ run('insert into knowledge.sources values('+[literal(ids[i]),literal(uris[i]),literal('Synthetic source '+i),'now()'].join(',')+'); insert into knowledge.source_rights values('+[literal(rightsIds[i]),literal(ids[i]),literal('CC0 fixture'),literal('Synthetic proof'),'true',literal('Fixture credit '+i),literal('global'),"now()+interval '1 day'"].join(',')+');','ske_ingest');
+ run("insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values ("+[literal(rightsIds[i]),"'primary'","'cc0'",literal('origin-'+i),"'synthetic asset'","'https://example.invalid/terms'",literal(proof),'true','true','true','true','true',"'approved'","now()+interval '12 hours'"].join(',')+');','ske_rights');
+}
+const rights=new Map([[rightsIds[0],{synthetic:true,assetUri:uris[0],disposition:'approved',withdrawn:false,territory:'global',reliability:'primary',licenceClass:'cc0',commercial:true,acquisition:true,adaptation:true,redistribution:true,thirdPartyCleared:true,attributionChecked:true,attribution:'Fixture credit 0',proofHash:proof,validUntil:2000,reviewUntil:2000}]]);
+function stage(name){
+ const key='science:'+name+':en-AU:global:general';
+ const a=createAcquisitionEngine({rights,fixtures:new Map([[uris[0],{synthetic:true,extracted:['Fictional notes'],understanding:'Synthetic comprehension',draft:{summary:'Synthetic summary '+name,claims:[{proposition:'First assertion '+name,locator:'fixture:original-1',uncertainty:'Synthetic only'},{proposition:'Second assertion '+name,locator:'fixture:original-2',uncertainty:'Synthetic only'}]}}]]),clock:()=>1000});
+ const j=a.run(a.submit({assetUri:uris[0],conceptKey:name,dataClass:'synthetic-public',domain:'science',idempotencyKey:name,locale:'en-AU',paidBudget:0,rightsId:rightsIds[0]}).id);
+ if(j.state!=='staged')throw Error('actual acquisition failed');
+ const q=row('select row_to_json(j) from knowledge.submit_acquisition('+[literal('review-'+name),literal(key),literal(ids[0]),literal(rightsIds[0]),0].join(',')+') j;','ske_queue');
+ const leased=row('select row_to_json(j) from knowledge.claim_acquisition(1,60) j;','ske_queue');
+ if(leased.id!==q.id)throw Error('unexpected lease');
+ const stored=row('select row_to_json(j) from knowledge.complete_acquisition('+[literal(q.id),literal(leased.lease_token),literal(JSON.stringify(a.getCandidate(j.candidateKey)))+'::jsonb'].join(',')+') j;','ske_queue');
+ if(stored.state!=='staged')throw Error('durable stage failed');return stored.candidate_id;
+}
+const executor=(role,actor)=>async(sql,params)=>{
+ const command=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const s=run(command+';',role,actor);return {rows:s?s.split('\n').map(line=>({result:JSON.parse(line)})):[]};
+};
+// SQL scalar functions return raw text in psql; JSON wrap at the test bridge only.
+const bridge=(role,actor)=>async(sql,params)=>{
+ const s=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const command='select row_to_json(q) from ('+s+') q;';
+ const out=run(command,role,actor);return {rows:out?out.split('\n').map(JSON.parse):[]};
+};
+const make=()=>createDurableVerificationAdapter({ingestQuery:bridge('ske_ingest',author),reviewQuery:bridge('ske_review',reviewer)});
+
+const adapter=make();
+const opts={decision:'approve',reason:'Independent graph fixture review',summarySupported:true,atomicClaims:true};
+async function approved(name){
+ const v=await adapter.promote(stage(name));
+ await adapter.append(v,0,rightsIds[1],'fixture:support-1');
+ await adapter.append(v,1,rightsIds[1],'fixture:support-2');
+ const a=await adapter.review(v,opts);
+ if(a.result.disposition!=='approved')throw Error('fixture review failed');
+ return {version:v,hash:a.result.content_hash,canonicalKey:'science:'+name+':en-AU:global:general'};
+}
+
+
+const a=await approved('signed-a'),b=await approved('signed-b');
+const keys=generateKeyPairSync('ed25519'),key2=generateKeyPairSync('ed25519'),badKey=generateKeyPairSync('ed25519');
+const trustMap=new Map();const trust=id=>trustMap.get(id);
+const from=Date.now()-1000,keyUntil=Date.now()+1800000;
+function register(id,g,pair,expiry=keyUntil){
+ run("insert into knowledge.reviewer_keys(key_id,reviewer,generation,fingerprint,valid_from_ms,valid_until_ms) values("+[literal(id),literal(reviewer),g,literal(reviewerFingerprint(pair.publicKey)),from,expiry].join(',')+");",'ske_graph_admin');
+ for(const x of trustMap.values())x.currentGeneration=g;
+ trustMap.set(id,{synthetic:true,reviewer,generation:g,currentGeneration:g,active:true,revoked:false,publicKey:pair.publicKey,validFrom:from,validUntil:expiry});
+}
+register('reviewer-fixture-1',1,keys);
+const reviewQuery=bridge('ske_review',reviewer),seal=createSignedReviewAdapter({reviewQuery,trust});
+const signedA=await seal.seal(a.version,'reviewer-fixture-1',keys.privateKey);
+const signedB=await seal.seal(b.version,'reviewer-fixture-1',keys.privateKey);
+check(signedA.body.author!==signedA.body.reviewer,'independent reviewer bound to SQL identity');
+check((await seal.seal(a.version,'reviewer-fixture-1',keys.privateKey)).signature===signedA.signature,'immutable seal replay');
+
+const actor='ske_sign_fixture_doom';
+run('create role '+actor+' nologin; grant ske_graph,ske_doom_store to '+actor+';');
+const until=Date.now()+300000;
+run("insert into knowledge.graph_app_grants(app,generation,principal,active,valid_until_ms) values('doom',8,"+literal(actor)+",true,"+until+");",'ske_graph_admin');
+const pa=run('select knowledge.pin_revision('+["'doom'",8,literal(a.version),until].join(',')+');','ske_review',reviewer);
+const pb=run('select knowledge.pin_revision('+["'doom'",8,literal(b.version),until].join(',')+');','ske_review',reviewer);
+run('select knowledge.review_edge('+["'doom'",8,literal(pa),literal(pb),"'related'","'Editorial association'",until].join(',')+');','ske_review',reviewer);
+const transfer=generateKeyPairSync('ed25519'),signing=generateKeyPairSync('ed25519'),caller=generateKeyPairSync('ed25519'),attacker=generateKeyPairSync('ed25519');
+const nonce=()=>randomBytes(32).toString('hex');
+const rawQuery=bridge('ske_graph',actor),query=createScopedGatewayExecutor({query:rawQuery,app:'doom',generation:8});
+const graph=createDurableGraphAdapter({query,app:'doom',generation:8,includeProvenance:true,reviewerTrust:trust,audit:()=>true,transferIssuer:{keyId:'transfer-fixture',privateKey:transfer.privateKey}});
+const service=createDurableRevocationService({query,graph,app:'doom',generation:8,issuer:{keyId:'checkpoint-fixture',privateKey:signing.privateKey}});
+const shineId='11111111-1111-4111-8111-111111111111',sessionId='22222222-2222-4222-8222-222222222222',credentialId='33333333-3333-4333-8333-333333333333';
+const principal={synthetic:true,active:true,app:'doom',appId:'shine.doom',shineId,sessionId,credentialId,generation:8,keyId:'caller-fixture',validUntil:until,publicKey:caller.publicKey};
+const auth={syntheticTransport:'trusted-fixture'};
+const scopes=['get','search','traverse','revocations','ack'].map(x=>({scope:'knowledge.'+x+'.v1',purpose:'knowledge.public-learning',resourceCategory:'knowledge.synthetic-public'}));
+let flags={},audits=[],dispatches=0;
+const adapters={
+ verifyAppCaller:async({authContext})=>authContext===auth&&!flags.appDenied?{appId:flags.wrongApp?'shine.ai':'shine.doom',credentialId}:null,
+ verifyIdentity:async({authContext})=>authContext===auth&&!flags.identityDenied?{shineId,sessionId:flags.wrongSession?'99999999-9999-4999-8999-999999999999':sessionId}:null,
+ getAppManifest:async()=>flags.manifestDenied?null:{appId:'shine.doom',foundation:{requestedScopes:flags.scopeDenied?[]:scopes}},
+ getVaultResource:async()=>({resourceId:'44444444-4444-4444-8444-444444444444',category:'knowledge.synthetic-public',ownerShineId:flags.foreignResource?'55555555-5555-4555-8555-555555555555':shineId}),
+ getEffectiveGrants:async({scope,purpose})=>flags.noGrant?[]:[{grantId:'66666666-6666-4666-8666-666666666666',ownerShineId:shineId,appId:'shine.doom',scope,purpose,resourceSelector:{resourceCategory:'knowledge.synthetic-public'},status:flags.revoked?'revoked':'active',expiresAt:new Date(flags.expiredGrant?Date.now()-1:until).toISOString()}],
+ evaluateDependencyAdmission:async()=>({admissionState:flags.degraded?'admit-degraded':flags.outage?'unavailable':'admit',reasonCode:'synthetic-fixture'}),
+ evaluateDefence:async()=>({decision:flags.veto?'deny':'allow',evidenceRef:'defence://synthetic-fixture'}),
+ writeAuditEvent:async e=>{if(flags.auditFail||flags.lateAudit&&dispatches>flags.lateAudit)throw Error('audit unavailable');audits.push(e);return true}
+};
+const resolvePrincipal=async()=>({...principal,active:!flags.inactive,generation:flags.oldGeneration?7:8});
+const resolveCapability=async({appId,operation,purpose,audience,generation})=>({synthetic:true,active:!flags.capabilityDenied,appId,operation,scope:operation,purpose,audience,generation,validUntil:until});
+const resolveService=async()=>({retrieve:async(...args)=>{dispatches++;const r=await service.retrieve(...args);if(flags.revokeDuring)flags.revoked=true;return r},page:async p=>{dispatches++;return service.page(p)},ack:async p=>{dispatches++;return service.ack(p)}});
+const makeGateway=()=>createSkeGateway({adapters,resolvePrincipal,resolveCapability,consumeNonce:createGatewayNonceConsumer({query}),resolveService});
+const base={scope:'public',synthetic:true,modelBudget:0,embeddingBudget:0,context:{locale:'en-AU',jurisdiction:'global',units:'metric',audience:'public',profile:'general'},maxContextBytes:16384,policyGeneration:8};
+const exactQ={...base,canonicalKey:a.canonicalKey,revisionId:persistentRevisionId(a.version,a.hash),contentHash:a.hash};
+const signed=(operation='get',payload=exactQ,patch={},key=caller.privateKey)=>{
+ const now=Date.now();return signSyntheticGatewayRequest({contract:'ske-gateway-synthetic-v1',app:'doom',generation:8,operation,purpose:'knowledge.public-learning',audience:'foundation.ske',sessionId,keyId:'caller-fixture',nonce:nonce(),issuedAt:now,expiresAt:now+30000,payload,...patch},key);
+};
+const request=(envelope=signed(),authContext=auth,gateway=makeGateway())=>gateway({envelope,authContext});
+
+const transport={retrieve:(op,q)=>request(signed(op,q)),page:q=>request(signed('revocations',q)),ack:q=>request(signed('ack',q))};
+const store=()=>createDoomSnapshotStore({query:bridge('ske_doom_store',actor),generation:8});
+let offset=0;
+const makeConsumer=(svc=transport,st=store())=>createDurableDoomConsumer({store:st,service:svc,generation:8,checkpointTrust:{keyId:'checkpoint-fixture',publicKey:signing.publicKey},transferTrust:{keyId:'transfer-fixture',publicKey:transfer.publicKey},clock:()=>Date.now()+offset,reviewerTrust:trust,existingCards:[{id:'standalone-fixture'}]});
+const q2={...exactQ,canonicalKey:b.canonicalKey,revisionId:persistentRevisionId(b.version,b.hash),contentHash:b.hash};
+
+
+const expected={revisionId:signedA.body.revisionId,contentHash:a.hash,evidenceHash:signedA.body.evidenceHash,validUntil:until};
+check(verifyIndividualReview(signedA,expected,trust,Date.now()),'independent reviewer signature verifies');
+for(const field of ['contentHash','evidenceHash','attestationHash','receiptHash','reviewer','author','keyFingerprint','validUntil']){
+ const v=field==='validUntil'?signedA.body.validUntil+1:field==='reviewer'||field==='author'?'forged-reviewer':'f'.repeat(64);
+ check(!verifyIndividualReview({...signedA,body:{...signedA.body,[field]:v}},expected,trust,Date.now()),'tampered '+field+' rejected');
+}
+check(!verifyIndividualReview(signIndividualReview(signedA.body,badKey.privateKey),expected,trust,Date.now()),'untrusted private key rejected');
+check(!verifyIndividualReview(signedA,expected,()=>null,Date.now()),'missing independent trust anchor denied');
+check(!verifyIndividualReview(signedA,expected,trust,keyUntil+1),'expired signing key denied');
+const unsigned=await approved('signed-unsigned');
+await denied(()=>run('select knowledge.pin_revision('+["'doom'",8,literal(unsigned.version),until].join(',')+');','ske_review',reviewer),'unsigned SQL review cannot pin');
+const forged=await approved('signed-forged');
+const forgedBody=await reviewQuery('select knowledge.signed_review_body($1::uuid,$2) as result',[forged.version,'reviewer-fixture-1']);
+const fake=signIndividualReview(forgedBody.rows[0].result,badKey.privateKey);
+await denied(()=>seal.seal(forged.version,'reviewer-fixture-1',badKey.privateKey),'seal adapter rejects forged signature');
+check(run('select knowledge.seal_reviewer_receipt('+[literal(forged.version),"'reviewer-fixture-1'",literal(JSON.stringify(fake))+'::jsonb'].join(',')+');','ske_review',reviewer)==='t','SQL role-issued envelope alone not cryptographic authority');
+run('select knowledge.pin_revision('+["'doom'",8,literal(forged.version),until].join(',')+');','ske_review',reviewer);
+const forgedQ={...exactQ,canonicalKey:forged.canonicalKey,revisionId:persistentRevisionId(forged.version,forged.hash),contentHash:forged.hash};
+check((await transport.retrieve('get',forgedQ)).state==='unavailable','independent graph verifier rejects SQL-stored forged receipt');
+const hit=await transport.retrieve('get',exactQ);
+check(hit.state==='ok'&&hit.reviewerReceipt.signature===signedA.signature,'authenticated exact transfer includes reviewer signature');
+const first=makeConsumer();
+check((await first.importOne(exactQ)).state==='staged'&&(await first.preview()).length===1,'signed reviewer receipt admitted to durable Doom');
+const missing=makeConsumer({...transport,retrieve:async(op,q)=>{const {reviewerReceipt,...r}=await transport.retrieve(op,q);return r}});
+check((await missing.importOne(q2)).state==='held','consumer requires individual receipt');
+const tampered=makeConsumer({...transport,retrieve:async(op,q)=>{const r=await transport.retrieve(op,q);return {...r,reviewerReceipt:{...r.reviewerReceipt,signature:'0'.repeat(128)}}}});
+check((await tampered.importOne(q2)).state==='held','consumer rejects altered reviewer signature');
+const restarted=makeConsumer();check((await restarted.sync()).state==='synced'&&(await restarted.preview()).length===1,'stored individual receipt survives reconnect');
+await denied(()=>run("update knowledge.signed_reviewer_receipts set envelope='{}'::jsonb;",'ske_review',reviewer),'immutable signed receipt');
+await denied(()=>run('select * from knowledge.reviewer_keys;','anon'),'anonymous key registry denied');
+await denied(()=>run('select * from knowledge.signed_reviewer_receipts;','ske_queue'),'queue cannot read reviewer receipts');
+await denied(()=>run("insert into knowledge.reviewer_keys(key_id,reviewer,generation,fingerprint,valid_from_ms,valid_until_ms) values('bad-generation',"+literal(reviewer)+",3,"+literal(reviewerFingerprint(key2.publicKey))+","+from+","+keyUntil+");",'ske_graph_admin'),'rotation cannot skip generation');
+register('reviewer-fixture-2',2,key2);
+check(!verifyIndividualReview(signedA,expected,trust,Date.now()),'rotated old key denied for reuse');
+check(verifyIndividualReview(signedA,expected,trust,0,{historical:true}),'historical old signature still authentic');
+check((await restarted.sync()).state==='synced'&&(await restarted.preview()).length===0,'rotation invalidates old exposed snapshot');
+const rotated=await approved('signed-rotated');
+await seal.seal(rotated.version,'reviewer-fixture-2',key2.privateKey);
+run('select knowledge.pin_revision('+["'doom'",8,literal(rotated.version),until].join(',')+');','ske_review',reviewer);
+const rq={...exactQ,canonicalKey:rotated.canonicalKey,revisionId:persistentRevisionId(rotated.version,rotated.hash),contentHash:rotated.hash};
+check((await restarted.importOne(rq)).state==='staged','fresh independently reviewed revision uses rotated key');
+run("insert into knowledge.reviewer_key_revocations(key_id,reason) values('reviewer-fixture-2','Synthetic key withdrawal');",'ske_revoke');
+trustMap.get('reviewer-fixture-2').revoked=true;
+check((await restarted.sync()).state==='synced'&&(await restarted.preview()).length===0,'key revocation propagates to existing consumer');
+check((await transport.retrieve('get',rq)).state==='unavailable','revoked key denies retrieval');
+check(restarted.standalone()[0].id==='standalone-fixture','standalone remains available');
+check(run("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relname in ('reviewer_keys','reviewer_key_revocations','signed_reviewer_receipts') and c.relrowsecurity and c.relforcerowsecurity;")==='3','three reviewer tables forced RLS');
+console.log('SKE-TGS-003 GO 02 signed review: '+count+' cases PASS');
