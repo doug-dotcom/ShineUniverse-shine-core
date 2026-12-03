@@ -67,3 +67,22 @@ function actualBuild(clock){
  return {get:{canonicalKey:b.first.canonicalKey,revisionId:b.first.revisionId,contentHash:b.first.contentHash},withdraw:b.withdraw,call:(op,q)=>g.call("doom-session",op,q)};
 }
 test('SKE Doom consumer integrated synthetic acceptance',()=>{const cases=runDoomCases(createDoomConsumer,(m,d,c)=>consumerFixture(m,d,actualBuild,c),canonicalDigest);if(cases.length!==28)throw Error('unexpected case count');console.log(cases.join('\n'));});
+
+test('GO 10 consolidated lifecycle: stage, validate, duplicate, revoke, preserve standalone',()=>{
+ const s=consumerFixture(createDoomConsumer,canonicalDigest,actualBuild);
+ const assert=(v,m)=>{if(!v)throw Error(m)};
+ assert(s.c.importOne(s.get).state==='staged','exact reviewed transfer');
+ const snapshot=s.c.preview()[0];
+ assert(snapshot&&validCard(snapshot.card)&&snapshot.publishable===false,'isolated nonpublishable Doom shape');
+ const {snapshotHash,...body}=snapshot;
+ assert(snapshotHash===canonicalDigest(JSON.stringify(body)),'snapshot integrity');
+ assert(s.c.importOne(s.get).state==='duplicate'&&s.c.status().staged===1,'idempotent transfer');
+ assert(s.c.importOne({...s.get,privateContext:'synthetic'}).state==='held','private context rejected');
+ s.withdraw();
+ assert(s.c.sync().state==='synced'&&s.c.preview().length===0,'withdrawal propagated');
+ assert(s.c.importOne(s.get).state==='held','withdrawn version cannot re-enter');
+ s.offline();
+ assert(s.c.sync().state==='held'&&s.c.preview().length===0,'dependency fails closed');
+ assert(s.c.standalone()[0].id==='existing-doom-card','unrelated catalogue preserved');
+ console.log('GO 10 lifecycle PASS: actual GO 05–09 modules, pinned Doom validator, synthetic dependencies only');
+});
