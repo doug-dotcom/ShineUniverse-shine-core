@@ -194,7 +194,7 @@ function fingerprint(db){
  if(!Array.isArray(tables)||tables.some(x=>!/^[a-z_][a-z0-9_]*$/.test(x)))throw Error('invalid table inventory');
  const union=tables.map(t=>"select '"+t+"' as name,encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text)::text,'[]'),'UTF8')),'hex') as digest from knowledge."+t+" r").join(' union all ');
  const data=sql(db,"select jsonb_object_agg(name,digest) from ("+union+")x;");
- const metadata=sql(db,"select jsonb_build_object('tables',(select jsonb_agg(jsonb_build_array(c.relname,c.relrowsecurity,c.relforcerowsecurity,c.relacl::text,pg_get_userbyid(c.relowner)) order by c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r'),'constraints',(select jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid)) order by c.relname,k.conname) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge'),'policies',(select jsonb_agg(to_jsonb(p) order by p.tablename,p.policyname) from pg_policies p where schemaname='knowledge'));");
+ const metadata=sql(db,"select jsonb_build_object('tables',(select jsonb_agg(jsonb_build_array(c.relname,c.relrowsecurity,c.relforcerowsecurity,(select jsonb_agg(x::text order by x::text) from unnest(c.relacl) x),pg_get_userbyid(c.relowner)) order by c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r'),'constraints',(select jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid)) order by c.relname,k.conname) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge'),'policies',(select jsonb_agg(to_jsonb(p) order by p.tablename,p.policyname) from pg_policies p where schemaname='knowledge'));");
  return {tables:tables.length,dataHash:sha(data),metadataHash:sha(metadata)};
 }
 function backup(label){
@@ -260,6 +260,11 @@ try{
  const advanced=floor.advanceEpoch(latest.epoch,recoveredReceipt);
  check(advanced.epoch===latest.epoch+1,'operator recovery epoch monotonic');
  await denied(()=>fence(latest.epoch).read(nonce()),'old epoch process fenced');
+ const missingHistory={...durableStore,load:async()=>{const d=await durableStore.load();return {...d,snapshots:d.snapshots.slice(1)}}};
+ const missing=wrapped(missingHistory,scopedService,fence());
+ check((await missing.sync()).state==='held'&&(await missing.preview()).length===0,'missing restored anchored history held');
+ const alteredHistory={...durableStore,load:async()=>{const d=await durableStore.load();d.pages[0].envelope.signature='0'.repeat(128);return d}};
+ check((await wrapped(alteredHistory,scopedService,fence()).sync()).state==='held','altered restored checkpoint signature held');
  const recStart=performance.now(),restored=guarded();
  check((await restored.sync()).state==='synced'&&(await restored.preview()).length===0,'current restore independently reconciled with withdrawals suppressed');
  stats.recoveryMs=performance.now()-recStart;
