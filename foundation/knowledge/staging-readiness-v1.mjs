@@ -1,4 +1,4 @@
-import {sign,verify} from 'node:crypto';
+import {createHash,sign,verify} from 'node:crypto';
 // Offline only. No registration, credential issuance, route activation or production release API.
 export const stagingGates=Object.freeze(['identity','registry','permissions','defence','audit','executor','reviewer-trust','recovery-trust','monitoring','rollback']);
 const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k.split(',').sort().join(',');
@@ -20,8 +20,8 @@ const denied=(reasons)=>({state:'held',reasons,productionState:'HOLD',liveRegist
 export function evaluateStagingPrerequisites({head,appId,evidence,trust,observations,clock=Date.now}){
  const now=clock();
  if(!sha(head)||typeof appId!=='string'||!/^shine\.[a-z0-9-]+$/.test(appId)||!int(now)||typeof trust!=='function'||!Array.isArray(evidence)||evidence.length!==stagingGates.length||!exact(observations,'environment,isolated,routeRegistered,credentialActive,sessionActive,policyState,auditHealthy,executorIsolated,reviewerTrusted,recoveryCurrent,monitoringHealthy,rollbackReady')||observations.environment!=='disposable-ci'||observations.isolated!==true||observations.routeRegistered!==false)return denied(['invalid-isolation-or-evidence']);
- const gates=new Set(),issuers=new Set();
- for(const e of evidence){if(!valid(e,{head,appId,trust,now})||gates.has(e.body.gate)||issuers.has(e.body.keyId))return denied(['invalid-or-duplicate-attestation']);gates.add(e.body.gate);issuers.add(e.body.keyId)}
+ const gates=new Set(),issuers=new Set(),fingerprints=new Set();
+ for(const e of evidence){if(!valid(e,{head,appId,trust,now})||gates.has(e.body.gate)||issuers.has(e.body.keyId))return denied(['invalid-or-duplicate-attestation']);const fp=createHash('sha256').update(trust(e.body.keyId).publicKey.export({type:'spki',format:'der'})).digest('hex');if(fingerprints.has(fp))return denied(['shared-attestation-key']);fingerprints.add(fp);gates.add(e.body.gate);issuers.add(e.body.keyId)}
  const failures=[];
  for(const k of ['credentialActive','sessionActive','auditHealthy','executorIsolated','reviewerTrusted','recoveryCurrent','monitoringHealthy','rollbackReady'])if(observations[k]!==true)failures.push(k);
  if(observations.policyState!=='admit')failures.push('defence');
@@ -45,4 +45,10 @@ export function createOfflineStagingGate({head,appId,trust,readEvidence,observe,
    }catch{return denied(['dependency-unavailable'])}
   }
  });
+}
+
+ // Conservative offline operational observation; threshold values are proposed, not hosted SLA.
+export function evaluateStagingMonitoring(m,now=Date.now()){
+ if(!exact(m,'observedAt,unmatchedAdmissions,oldestPendingMs,revocationPending,checkpointExpired,recoveryMismatch,capacityHold')||!int(now)||!int(m.observedAt)||m.observedAt>now||now-m.observedAt>30000||!int(m.unmatchedAdmissions)||!int(m.oldestPendingMs)||typeof m.revocationPending!=='boolean'||typeof m.checkpointExpired!=='boolean'||typeof m.recoveryMismatch!=='boolean'||typeof m.capacityHold!=='boolean')return false;
+ return m.unmatchedAdmissions===0&&m.oldestPendingMs===0&&!m.revocationPending&&!m.checkpointExpired&&!m.recoveryMismatch&&!m.capacityHold;
 }
