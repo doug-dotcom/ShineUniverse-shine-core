@@ -130,7 +130,7 @@ create function knowledge.append_corroboration(p_version uuid,p_ordinal int,p_ri
 declare b knowledge.claim_bindings; cid uuid; prop text; h text; s uuid; uri text; proof text; credit text; origin text; t bigint; expiry bigint; eid uuid; body text;
 begin
  perform pg_advisory_xact_lock(hashtextextended(p_version::text,0));perform pg_advisory_xact_lock(74004::bigint);
- if not knowledge.current_revision(p_version) or exists(select 1 from knowledge.durable_review_attestations where version_id=p_version) or not knowledge.rights_eligible(p_rights,clock_timestamp()) or p_stance not in ('support','contradict') or length(btrim(p_locator)) not between 1 and 1000 then raise exception 'corroboration unavailable' using errcode='23514'; end if;
+ if not knowledge.current_revision(p_version) or exists(select 1 from knowledge.durable_review_attestations where version_id=p_version) or not knowledge.rights_eligible(p_rights,clock_timestamp()) or p_stance is null or p_stance not in ('support','contradict') or p_locator is null or length(btrim(p_locator)) not between 1 and 1000 then raise exception 'corroboration unavailable' using errcode='23514'; end if;
  select * into b from knowledge.claim_bindings where version_id=p_version and ordinal=p_ordinal;
  if not found then raise exception 'unknown claim' using errcode='23514'; end if;
  select c.proposition,v.content_hash into prop,h from knowledge.claims c join knowledge.concept_versions v on v.id=c.version_id where c.id=b.claim_id;
@@ -154,8 +154,8 @@ declare x knowledge.durable_review_attestations; l knowledge.revision_lineage; r
 begin
  perform pg_advisory_xact_lock(hashtextextended(p_version::text,0));perform pg_advisory_xact_lock(74004::bigint);
  select * into l from knowledge.revision_lineage where version_id=p_version;
- if not found or current_user<>'ske_review' or l.author_session=session_user or p_decision not in ('approve','reject') or length(btrim(p_reason)) not between 1 and 2000 or p_summary is null or p_atomic is null then raise exception 'reviewer or request denied' using errcode='23514'; end if;
- if p_content is distinct from knowledge.content_digest(p_version) or p_evidence is distinct from knowledge.persisted_evidence_hash(p_version) or p_evidence is null then raise exception 'review integrity mismatch' using errcode='23514'; end if;
+ if not found or current_user<>'ske_review' or l.author_session=session_user or p_decision is null or p_decision not in ('approve','reject') or p_reason is null or length(btrim(p_reason)) not between 1 and 2000 or p_summary is null or p_atomic is null then raise exception 'reviewer or request denied' using errcode='23514'; end if;
+ if p_content is distinct from knowledge.content_digest(p_version) or p_evidence is distinct from knowledge.persisted_evidence_hash(p_version) or p_evidence is null or p_content is null then raise exception 'review integrity mismatch' using errcode='23514'; end if;
  if not knowledge.current_revision(p_version) or exists(select 1 from knowledge.revocation_events where version_id=p_version) then raise exception 'revision unavailable' using errcode='23514'; end if;
  d:=case when p_decision='approve' and p_summary and p_atomic then 'approved' else 'quarantined' end;
  select * into x from knowledge.durable_review_attestations where version_id=p_version;
@@ -174,6 +174,31 @@ begin
  values(r,p_version,p_content,knowledge.review_manifest_digest(p_version),knowledge.receipt_digest(r,p_version,p_content,knowledge.review_manifest_digest(p_version),current_user,session_user,'ske-verification-v1',expiry),'ske-verification-v1',expiry);
  end if;return x;
 end $$;
+-- Review roles remain trusted internal executors, not externally exposed workers.
+-- Seal mapped evidence/bindings on any attestation, including quarantined reviews.
+create function knowledge.guard_durable_binding() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+begin
+ perform pg_advisory_xact_lock(hashtextextended(new.version_id::text,0));perform pg_advisory_xact_lock(74004::bigint);
+ if exists(select 1 from knowledge.durable_review_attestations where version_id=new.version_id)
+ or exists(select 1 from knowledge.verification_decisions d join knowledge.claims c on c.id=d.claim_id where c.version_id=new.version_id)
+ or not exists(select 1 from knowledge.evidence e where e.id=new.original_evidence_id and e.claim_id=new.claim_id and e.stance='support')
+ then raise exception 'binding sealed or invalid' using errcode='23514'; end if;
+ return new;
+end $$;
+create trigger durable_binding_guard before insert on knowledge.claim_bindings for each row execute function knowledge.guard_durable_binding();
+create function knowledge.guard_durable_attestation() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+begin
+ perform pg_advisory_xact_lock(hashtextextended(new.version_id::text,0));perform pg_advisory_xact_lock(74004::bigint);
+ if current_user<>'ske_review' or new.reviewer_session<>session_user or not exists(select 1 from knowledge.revision_lineage l where l.version_id=new.version_id and l.author_session<>session_user)
+ or not knowledge.current_revision(new.version_id) or exists(select 1 from knowledge.revocation_events where version_id=new.version_id)
+ or new.content_hash is distinct from knowledge.content_digest(new.version_id)
+ or new.evidence_hash is distinct from knowledge.persisted_evidence_hash(new.version_id)
+ or new.attestation_hash is distinct from knowledge.durable_review_digest(new.version_id,new.content_hash,new.evidence_hash,new.reviewer_session,new.disposition,new.rationale,new.valid_until,new.receipt_id)
+ then raise exception 'invalid durable attestation' using errcode='23514'; end if;
+ if new.disposition='approved' and (new.valid_until<=clock_timestamp() or exists(select 1 from knowledge.claims c where c.version_id=new.version_id and (c.valid_until<new.valid_until or not knowledge.claim_corroborated(c.id,new.valid_until))) or exists(select 1 from knowledge.evidence e join knowledge.claims c on c.id=e.claim_id where c.version_id=new.version_id and (e.stance<>'support' or e.observed_ms>knowledge.now_ms() or e.valid_until_ms<floor(extract(epoch from new.valid_until)*1000) or not knowledge.rights_eligible(e.rights_id,new.valid_until)))) then raise exception 'attestation evidence denied' using errcode='23514'; end if;
+ return new;
+end $$;
+create trigger durable_attestation_guard before insert on knowledge.durable_review_attestations for each row execute function knowledge.guard_durable_attestation();
 -- Existing legacy fixtures are intentionally separate; mapped revisions need the durable receipt.
 create function knowledge.guard_durable_receipt() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
@@ -199,5 +224,7 @@ grant execute on function knowledge.now_ms(),knowledge.evidence_body(uuid,text,i
 grant execute on function knowledge.promote_acquisition(uuid,uuid),knowledge.append_corroboration(uuid,int,uuid,text,text) to ske_ingest;
 grant execute on function knowledge.durable_review_input(uuid),knowledge.persist_review(uuid,text,text,text,text,boolean,boolean),knowledge.guard_durable_receipt() to ske_review;
 grant execute on function knowledge.guard_durable_publication() to ske_publish;
+grant execute on function knowledge.guard_durable_binding() to ske_ingest;
+grant execute on function knowledge.guard_durable_attestation() to ske_review;
 reset role;
 commit;
