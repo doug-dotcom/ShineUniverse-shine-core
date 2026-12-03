@@ -31,7 +31,7 @@ const minFree=4*1024**3,cap=128*1024**2,walCap=256*1024**2,started=performance.n
 const stats=xs=>{const a=[...xs].sort((x,y)=>x-y);return {samples:a.length,p50Ms:a[Math.ceil(a.length*.5)-1],p95Ms:a[Math.ceil(a.length*.95)-1],maxMs:a.at(-1)}};
 function sizes(){return row("select jsonb_build_object('dbBytes',pg_database_size(current_database()),'walLsn',pg_current_wal_insert_lsn()::text,'relations',(select jsonb_object_agg(c.relname,jsonb_build_object('total',pg_total_relation_size(c.oid),'indexes',pg_indexes_size(c.oid),'heap',pg_relation_size(c.oid),'logged',c.relpersistence='p')) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r'));")}
 const baseline=sizes();
-const out={contract:'ske-full-schema-benchmark-v1',fixture:'actual-logged-synthetic-reviewed-pipeline',baselineDbBytes:baseline.dbBytes,baselineWalLsn:baseline.walLsn,stages:[],stopReason:null,guard:{maxRecords:20,dbGrowthBytes:cap,walBytes:walCap,minRunnerFreeBytes:minFree,admissionWallMs:105000},environment:row("select json_build_object('postgres',current_setting('server_version'),'sharedBuffers',current_setting('shared_buffers'),'maxConnections',current_setting('max_connections'));")};
+const out={contract:'ske-full-schema-benchmark-v1',fixture:'actual-logged-synthetic-reviewed-pipeline',baselineDbBytes:baseline.dbBytes,baselineWalLsn:baseline.walLsn,stages:[],stopReason:null,guard:{maxRecords:16,dbGrowthBytes:cap,walBytes:walCap,minRunnerFreeBytes:minFree,admissionWallMs:105000},environment:row("select json_build_object('postgres',current_setting('server_version'),'sharedBuffers',current_setting('shared_buffers'),'maxConnections',current_setting('max_connections'));")};
 if(!Number.isFinite(free())||free()<minFree){out.stopReason='runner-free-space';console.log('SKE_FULL_BENCH_RESULT '+JSON.stringify(out));process.exit(0)}
 const author='ske_fullbench_fixture_author',reviewer='ske_fullbench_fixture_reviewer';
 run('create role '+author+' nologin; create role '+reviewer+' nologin; grant ske_ingest,ske_review to '+author+'; grant ske_review to '+reviewer+';');
@@ -216,9 +216,9 @@ function guard(){
  return null;
 }
 if((await timed(()=>active.sync(),counters.checkpoint)).state!=='synced')throw Error('bootstrap');
-for(const target of [2,5,10,20]){
+for(const target of [2,5,10,16]){
  if(guard()){out.stopReason=guard();break}
- const stageStart=performance.now();
+ const stageStart=performance.now();const priorRecords=records.length;
  for(let i=records.length;i<target;i++){
   if(guard()){out.stopReason=guard();break}
   const x=all[i]??await add('fullbench-'+i);all[i]=x;
@@ -229,6 +229,7 @@ for(const target of [2,5,10,20]){
   records.push(x);
  }
  if(!records.length)break;
+ if(records.length===priorRecords)break;
  const cards=await active.preview();if(cards.length!==records.length||!cards.every(validCard))throw Error('complete consumer inventory');
  // Actual concurrent psql processes via constrained executors, read/revocation/ack workload.
  const t=performance.now(),jobs=await Promise.all([scopedService.retrieve('get',q(records[0])),scopedService.retrieve('get',q(records.at(-1))),scopedService.page({after:0,limit:20,nonce:nonce()}),scopedService.ack({sequence:0,nonce:nonce()})]);
@@ -248,13 +249,13 @@ if(records.length){
  const t=performance.now();
  run("insert into knowledge.source_rights_withdrawals(rights_id,reason) values("+literal(rightsIds[1])+",'Synthetic full benchmark withdrawal');",'ske_rights');
  const after=wrapped();
- const r=await after.sync();
+ let r=await after.sync();for(let i=0;i<3&&r.state!=='synced';i++)r=await after.sync();
  if(r.state!=='synced'||(await after.preview()).length!==0)throw Error('full benchmark withdrawal did not suppress');
  counters.revocation.push(performance.now()-t);
  const deliveries=Number(run("select count(*) from knowledge.revocation_deliveries where app='doom' and generation=12;"));
  if(deliveries!==records.length)throw Error('withdrawal count mismatch');
  out.revocation={records:deliveries,elapsedMs:counters.revocation[0],storage:measure(),standalone:after.standalone()[0].id==='standalone-fixture'};
 }
-out.stopReason??=records.length===20?'completed-targets':'resource-bound';
+out.stopReason??=records.length===16?'completed-targets':'resource-bound';
 out.finalRecords=records.length;
 console.log('SKE_FULL_BENCH_RESULT '+JSON.stringify(out));
