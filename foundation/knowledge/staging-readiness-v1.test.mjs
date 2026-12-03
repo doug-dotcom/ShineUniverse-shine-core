@@ -1,0 +1,232 @@
+import {createSupabaseRuntimeAdapters} from '../runtime/supabase-runtime-adapters-v1.mjs';
+import {createOfflineStagingGate,stagingGates,signStagingEvidence,evaluateStagingPrerequisites} from './staging-readiness-v1.mjs';
+import {createHash,randomUUID} from 'node:crypto';
+import {createRecoveryAuthority,createAnchoredDoomConsumer,recoveryManifest,verifyRecoveryAnchor} from './durable-recovery-v1.mjs';
+import {createScalableRevocationFeed,verifyScalablePage} from './scalable-revocation-v2.mjs';
+import {createTrustedExecutor,executorContracts} from './trusted-executor-v1.mjs';
+import {createDurableAcquisitionAdapter} from './durable-acquisition-v1.mjs';
+import {createSignedReviewAdapter,reviewerFingerprint,verifyIndividualReview,signIndividualReview} from './signed-review-v1.mjs';
+import {createCorrectionIntakeAdapter} from './correction-intake-v1.mjs';
+import {createDurableRevocationService,createRevocationGuard} from './durable-revocation-v1.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createDoomSnapshotStore,createDurableDoomConsumer} from './durable-doom-v1.mjs';
+import {validCard} from './fixtures/doom-card-validator.pinned.mjs';
+import {createSkeGateway,createScopedGatewayExecutor,createGatewayNonceConsumer,signSyntheticGatewayRequest} from './ske-gateway-v1.mjs';
+import {generateKeyPairSync,randomBytes} from 'node:crypto';
+import {verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
+import {createDurableGraphAdapter,persistentRevisionId} from './durable-graph-v1.mjs';
+import {execFileSync} from 'node:child_process';
+import {createDurableVerificationAdapter} from './durable-verification-v1.mjs';
+import {createAcquisitionEngine} from './acquisition-v1.mjs';
+import {createVerificationEngine,canonicalDigest} from './verification-v1.mjs';
+if(process.env.SKE_DISPOSABLE_POSTGRES!=='1'||process.env.PGHOST!=='localhost'||process.env.PGDATABASE!=='postgres'||process.env.PGUSER!=='postgres')throw Error('disposable PostgreSQL required');
+const args=['-X','-qAt','-v','ON_ERROR_STOP=1'];
+const literal=x=>x===null?'null':typeof x==='number'||typeof x==='boolean'?String(x):"'"+String(x).replaceAll("'","''")+"'";
+const run=(sql,role='postgres',actor=null)=>execFileSync('psql',args,{input:(actor?'set session authorization '+actor+';\n':'')+'set role '+role+';\n'+sql,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,stdio:['pipe','pipe','pipe']}).trim();
+const row=(sql,role,actor)=>JSON.parse(run(sql,role,actor));
+let count=0;const check=(b,name)=>{if(!b)throw Error(name);count++;console.log('PASS '+name)};
+const denied=async(f,name)=>{let ok=false;try{await f()}catch(e){ok=true}check(ok,name)};
+const author='ske_stage_fixture_author',reviewer='ske_stage_fixture_reviewer';
+run('create role '+author+' nologin; create role '+reviewer+' nologin; grant ske_ingest,ske_review to '+author+'; grant ske_review to '+reviewer+';');
+const ids=['00000000-0000-4000-8000-000000001401','00000000-0000-4000-8000-000000001402'];
+const rightsIds=['00000000-0000-4000-8000-000000001411','00000000-0000-4000-8000-000000001412'];
+const uris=['https://example.invalid/stage-original','https://example.invalid/stage-support'];
+const proof='a'.repeat(64);
+for(let i=0;i<2;i++){
+ run('insert into knowledge.sources values('+[literal(ids[i]),literal(uris[i]),literal('Synthetic source '+i),'now()'].join(',')+'); insert into knowledge.source_rights values('+[literal(rightsIds[i]),literal(ids[i]),literal('CC0 fixture'),literal('Synthetic proof'),'true',literal('Fixture credit '+i),literal('global'),"now()+interval '1 day'"].join(',')+');','ske_ingest');
+ run("insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values ("+[literal(rightsIds[i]),"'primary'","'cc0'",literal('origin-'+i),"'synthetic asset'","'https://example.invalid/terms'",literal(proof),'true','true','true','true','true',"'approved'","now()+interval '12 hours'"].join(',')+');','ske_rights');
+}
+const rights=new Map([[rightsIds[0],{synthetic:true,assetUri:uris[0],disposition:'approved',withdrawn:false,territory:'global',reliability:'primary',licenceClass:'cc0',commercial:true,acquisition:true,adaptation:true,redistribution:true,thirdPartyCleared:true,attributionChecked:true,attribution:'Fixture credit 0',proofHash:proof,validUntil:2000,reviewUntil:2000}]]);
+function stage(name){
+ const key='science:'+name+':en-AU:global:general';
+ const a=createAcquisitionEngine({rights,fixtures:new Map([[uris[0],{synthetic:true,extracted:['Fictional notes'],understanding:'Synthetic comprehension',draft:{summary:'Synthetic summary '+name,claims:[{proposition:'First assertion '+name,locator:'fixture:original-1',uncertainty:'Synthetic only'},{proposition:'Second assertion '+name,locator:'fixture:original-2',uncertainty:'Synthetic only'}]}}]]),clock:()=>1000});
+ const j=a.run(a.submit({assetUri:uris[0],conceptKey:name,dataClass:'synthetic-public',domain:'science',idempotencyKey:name,locale:'en-AU',paidBudget:0,rightsId:rightsIds[0]}).id);
+ if(j.state!=='staged')throw Error('actual acquisition failed');
+ const q=row('select row_to_json(j) from knowledge.submit_acquisition('+[literal('review-'+name),literal(key),literal(ids[0]),literal(rightsIds[0]),0].join(',')+') j;','ske_queue');
+ const leased=row('select row_to_json(j) from knowledge.claim_acquisition(1,60) j;','ske_queue');
+ if(leased.id!==q.id)throw Error('unexpected lease');
+ const stored=row('select row_to_json(j) from knowledge.complete_acquisition('+[literal(q.id),literal(leased.lease_token),literal(JSON.stringify(a.getCandidate(j.candidateKey)))+'::jsonb'].join(',')+') j;','ske_queue');
+ if(stored.state!=='staged')throw Error('durable stage failed');return stored.candidate_id;
+}
+const executor=(role,actor)=>async(sql,params)=>{
+ const command=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const s=run(command+';',role,actor);return {rows:s?s.split('\n').map(line=>({result:JSON.parse(line)})):[]};
+};
+// SQL scalar functions return raw text in psql; JSON wrap at the test bridge only.
+const bridge=(role,actor)=>async(sql,params)=>{
+ const s=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const command='select row_to_json(q) from ('+s+') q;';
+ const out=run(command,role,actor);return {rows:out?out.split('\n').map(JSON.parse):[]};
+};
+const make=()=>createDurableVerificationAdapter({ingestQuery:bridge('ske_ingest',author),reviewQuery:bridge('ske_review',reviewer)});
+
+const adapter=make();
+const opts={decision:'approve',reason:'Independent graph fixture review',summarySupported:true,atomicClaims:true};
+async function approved(name){
+ const v=await adapter.promote(stage(name));
+ await adapter.append(v,0,rightsIds[1],'fixture:support-1');
+ await adapter.append(v,1,rightsIds[1],'fixture:support-2');
+ const a=await adapter.review(v,opts);
+ if(a.result.disposition!=='approved')throw Error('fixture review failed');
+ return {version:v,hash:a.result.content_hash,canonicalKey:'science:'+name+':en-AU:global:general'};
+}
+
+
+const a=await approved('stage-a'),b=await approved('stage-b');
+const keys=generateKeyPairSync('ed25519'),key2=generateKeyPairSync('ed25519'),badKey=generateKeyPairSync('ed25519');
+const trustMap=new Map();const trust=id=>trustMap.get(id);
+const from=Date.now()-1000,keyUntil=Date.now()+1800000;
+function register(id,g,pair,expiry=keyUntil){
+ run("insert into knowledge.reviewer_keys(key_id,reviewer,generation,fingerprint,valid_from_ms,valid_until_ms) values("+[literal(id),literal(reviewer),g,literal(reviewerFingerprint(pair.publicKey)),from,expiry].join(',')+");",'ske_graph_admin');
+ for(const x of trustMap.values())x.currentGeneration=g;
+ trustMap.set(id,{synthetic:true,reviewer,generation:g,currentGeneration:g,active:true,revoked:false,publicKey:pair.publicKey,validFrom:from,validUntil:expiry});
+}
+register('stage-reviewer-1',1,keys);
+const reviewQuery=bridge('ske_review',reviewer),seal=createSignedReviewAdapter({reviewQuery,trust});
+const signedA=await seal.seal(a.version,'stage-reviewer-1',keys.privateKey);
+const signedB=await seal.seal(b.version,'stage-reviewer-1',keys.privateKey);
+check(signedA.body.author!==signedA.body.reviewer,'independent reviewer bound to SQL identity');
+check((await seal.seal(a.version,'stage-reviewer-1',keys.privateKey)).signature===signedA.signature,'immutable seal replay');
+
+const actor='ske_stage_fixture_doom';
+run('create role '+actor+' nologin; grant ske_graph,ske_doom_store to '+actor+';');
+const until=Date.now()+300000;
+run("insert into knowledge.graph_app_grants(app,generation,principal,active,valid_until_ms) values('doom',14,"+literal(actor)+",true,"+until+");",'ske_graph_admin');
+const pa=run('select knowledge.pin_revision('+["'doom'",14,literal(a.version),until].join(',')+');','ske_review',reviewer);
+const pb=run('select knowledge.pin_revision('+["'doom'",14,literal(b.version),until].join(',')+');','ske_review',reviewer);
+run('select knowledge.review_edge('+["'doom'",14,literal(pa),literal(pb),"'related'","'Editorial association'",until].join(',')+');','ske_review',reviewer);
+const transfer=generateKeyPairSync('ed25519'),signing=generateKeyPairSync('ed25519'),caller=generateKeyPairSync('ed25519'),attacker=generateKeyPairSync('ed25519');
+const nonce=()=>randomBytes(32).toString('hex');
+const rawQuery=bridge('ske_graph',actor),query=createScopedGatewayExecutor({query:rawQuery,app:'doom',generation:14});
+const graph=createDurableGraphAdapter({query,app:'doom',generation:14,includeProvenance:true,reviewerTrust:trust,audit:()=>true,transferIssuer:{keyId:'transfer-fixture',privateKey:transfer.privateKey}});
+const service=createDurableRevocationService({query,graph,app:'doom',generation:14,issuer:{keyId:'checkpoint-fixture',privateKey:signing.privateKey}});
+const shineId='11111111-1111-4111-8111-111111111111',sessionId='22222222-2222-4222-8222-222222222222',credentialId='33333333-3333-4333-8333-333333333333';
+const principal={synthetic:true,active:true,app:'doom',appId:'shine.ske-stage-fixture',shineId,sessionId,credentialId,generation:14,keyId:'caller-fixture',validUntil:until,publicKey:caller.publicKey};
+const auth={syntheticTransport:'trusted-fixture'};
+const scopes=['get','search','traverse','revocations','ack'].map(x=>({scope:'knowledge.'+x+'.v1',purpose:'knowledge.public-learning',resourceCategory:'knowledge.synthetic-public'}));
+let flags={},audits=[],dispatches=0;
+const adapters={
+ verifyAppCaller:async({authContext})=>authContext===auth&&!flags.appDenied?{appId:flags.wrongApp?'shine.ai':'shine.ske-stage-fixture',credentialId}:null,
+ verifyIdentity:async({authContext})=>authContext===auth&&!flags.identityDenied?{shineId,sessionId:flags.wrongSession?'99999999-9999-4999-8999-999999999999':sessionId}:null,
+ getAppManifest:async()=>flags.manifestDenied?null:{appId:'shine.ske-stage-fixture',foundation:{requestedScopes:flags.scopeDenied?[]:scopes}},
+ getVaultResource:async()=>({resourceId:'44444444-4444-4444-8444-444444444444',category:'knowledge.synthetic-public',ownerShineId:flags.foreignResource?'55555555-5555-4555-8555-555555555555':shineId}),
+ getEffectiveGrants:async({scope,purpose})=>flags.noGrant?[]:[{grantId:'66666666-6666-4666-8666-666666666666',ownerShineId:shineId,appId:'shine.ske-stage-fixture',scope,purpose,resourceSelector:{resourceCategory:'knowledge.synthetic-public'},status:flags.revoked?'revoked':'active',expiresAt:new Date(flags.expiredGrant?Date.now()-1:until).toISOString()}],
+ evaluateDependencyAdmission:async()=>({admissionState:flags.degraded?'admit-degraded':flags.outage?'unavailable':'admit',reasonCode:'synthetic-fixture'}),
+ evaluateDefence:async()=>({decision:flags.veto?'deny':'allow',evidenceRef:'defence://synthetic-fixture'}),
+ writeAuditEvent:async e=>{if(flags.auditFail||flags.lateAudit&&dispatches>flags.lateAudit)throw Error('audit unavailable');audits.push(e);return true}
+};
+const resolvePrincipal=async()=>({...principal,active:!flags.inactive,generation:flags.oldGeneration?13:14});
+const resolveCapability=async({appId,operation,purpose,audience,generation})=>({synthetic:true,active:!flags.capabilityDenied,appId,operation,scope:operation,purpose,audience,generation,validUntil:until});
+const resolveService=async()=>({retrieve:async(...args)=>{dispatches++;const r=await service.retrieve(...args);if(flags.revokeDuring)flags.revoked=true;return r},page:async p=>{dispatches++;return service.page(p)},ack:async p=>{dispatches++;return service.ack(p)}});
+const makeGateway=()=>createSkeGateway({adapters,resolvePrincipal,resolveCapability,consumeNonce:createGatewayNonceConsumer({query}),resolveService});
+const base={scope:'public',synthetic:true,modelBudget:0,embeddingBudget:0,context:{locale:'en-AU',jurisdiction:'global',units:'metric',audience:'public',profile:'general'},maxContextBytes:16384,policyGeneration:14};
+const exactQ={...base,canonicalKey:a.canonicalKey,revisionId:persistentRevisionId(a.version,a.hash),contentHash:a.hash};
+const signed=(operation='get',payload=exactQ,patch={},key=caller.privateKey)=>{
+ const now=Date.now();return signSyntheticGatewayRequest({contract:'ske-gateway-synthetic-v1',app:'doom',generation:14,operation,purpose:'knowledge.public-learning',audience:'foundation.ske',sessionId,keyId:'caller-fixture',nonce:nonce(),issuedAt:now,expiresAt:now+30000,payload,...patch},key);
+};
+const request=(envelope=signed(),authContext=auth,gateway=makeGateway())=>gateway({envelope,authContext});
+
+const transport={retrieve:(op,q)=>request(signed(op,q)),page:q=>request(signed('revocations',q)),ack:q=>request(signed('ack',q))};
+const store=()=>createDoomSnapshotStore({query:bridge('ske_doom_store',actor),generation:14});
+let offset=0;
+const makeConsumer=(svc=transport,st=store())=>createDurableDoomConsumer({store:st,service:svc,generation:14,checkpointTrust:{keyId:'checkpoint-fixture',publicKey:signing.publicKey},transferTrust:{keyId:'transfer-fixture',publicKey:transfer.publicKey},clock:()=>Date.now()+offset,reviewerTrust:trust,existingCards:[{id:'standalone-fixture'}]});
+const q2={...exactQ,canonicalKey:b.canonicalKey,revisionId:persistentRevisionId(b.version,b.hash),contentHash:b.hash};
+
+
+
+const queueActor='ske_stage_fixture_queue',adminActor='ske_stage_fixture_admin',revokeActor='ske_stage_fixture_revoke',outside='ske_stage_fixture_outside';
+run('create role '+queueActor+' nologin; create role '+adminActor+' nologin; create role '+revokeActor+' nologin; create role '+outside+' nologin; grant ske_queue to '+queueActor+'; grant ske_graph_admin to '+adminActor+'; grant ske_revoke to '+revokeActor+';');
+const people={ske_queue:queueActor,ske_ingest:author,ske_review:reviewer,ske_graph_admin:adminActor,ske_revoke:revokeActor,ske_graph:actor,ske_doom_store:actor};
+const grantMap=new Map();
+const purpose='knowledge.synthetic-operation';
+for(const spec of executorContracts){
+ const dbPrincipal=people[spec.role];
+ const id=run("insert into knowledge.executor_grants(principal,executor_role,shine_id,session_id,credential_id,app_id,generation,operation,valid_until_ms) values("+[literal(dbPrincipal),literal(spec.role),literal(shineId),literal(sessionId),literal(credentialId),"'shine.ske-stage-fixture'",1,literal(spec.operation),until].join(',')+") returning id;",'ske_graph_admin');
+ grantMap.set(spec.operation,{id,principal:dbPrincipal,role:spec.role,operation:spec.operation,shineId,sessionId,credentialId,appId:'shine.ske-stage-fixture',active:true,generation:1,validUntil:until});
+}
+const execScopes=executorContracts.map(s=>({scope:'knowledge.executor.'+s.operation+'.v1',purpose,resourceCategory:'knowledge.synthetic-public'}));
+
+const stageApp='shine.ske-stage-fixture',provider='ske-stage-fixture',issuerUrl='https://ske-stage.example.invalid/auth/v1';
+const token='synthetic-stage-app-token-'+nonce(),tokenHash=createHash('sha256').update(token).digest('hex');
+const fakeJwt='e30.'+Buffer.from(JSON.stringify({iss:issuerUrl,session_id:sessionId})).toString('base64url')+'.synthetic';
+const subject='synthetic-stage-user';
+const resourceId=randomUUID();
+const manifest={appId:stageApp,name:'SKE synthetic staging fixture',foundation:{requestedScopes:execScopes}};
+run("insert into foundation.app_registry(app_id,manifest_version,manifest) values("+[literal(stageApp),"'1.0.0'",literal(JSON.stringify(manifest))+'::jsonb'].join(',')+"); insert into foundation.shine_identities(shine_id) values("+literal(shineId)+") on conflict do nothing; insert into foundation.identity_providers(provider_id,kind,project_url,issuer,publishable_key) values("+[literal(provider),"'supabase-auth'","'https://ske-stage.example.invalid'",literal(issuerUrl),"'synthetic-publishable-fixture'"].join(',')+"); insert into foundation.app_identity_providers(app_id,provider_id) values("+literal(stageApp)+","+literal(provider)+"); insert into foundation.identity_bindings(provider,provider_subject,shine_id,verified_at) values("+[literal(provider),literal(subject),literal(shineId),'now()'].join(',')+"); insert into foundation.app_credentials(credential_id,app_id,token_hash,expires_at) values("+[literal(credentialId),literal(stageApp),literal(tokenHash),"now()+interval '10 minutes'"].join(',')+"); insert into foundation.vault_resources(resource_id,owner_shine_id,category,sensitivity) values("+[literal(resourceId),literal(shineId),"'knowledge.synthetic-public'","'personal'"].join(',')+");");
+const foundationGrants=new Map();
+for(const scope of execScopes){const id=randomUUID();foundationGrants.set(scope.scope,id);run("insert into foundation.access_grants(grant_id,owner_shine_id,app_id,scope,purpose,resource_category,consent_method,consent_recorded_at,expires_at) values("+[literal(id),literal(shineId),literal(stageApp),literal(scope.scope),literal(scope.purpose),"'knowledge.synthetic-public'","'admin-authorised'",'now()', "now()+interval '10 minutes'"].join(',')+");")}
+let sessionActive=true,providerActive=true,auditHealthy=true,dependency='admit',monitoringHealthy=true,rollbackReady=true;
+const runtimeAuth={appToken:token,jwt:fakeJwt};
+const sqlTag=async(strings,...values)=>{
+ let s=strings[0];for(let k=0;k<values.length;k++)s+=literal(values[k])+strings[k+1];s=s.trim();
+ if(!/^(select|insert into foundation\.access_audit_events)\b/i.test(s))throw Error('unexpected runtime fixture SQL');
+ if(!auditHealthy&&s.startsWith('insert'))throw Error('audit unavailable');
+ const command=s.startsWith('insert')?'with q as ('+s+') select row_to_json(q) from q;':'select row_to_json(q) from ('+s+') q;';
+ const v=run(command,'foundation_gateway');return v?v.split('\n').map(JSON.parse):[];
+};
+const runtime=createSupabaseRuntimeAdapters({sql:sqlTag,defenceGate:async()=>({decision:flags.veto?'deny':'allow',evidenceRef:'defence://synthetic-stage'}),fetchImpl:async(url,options)=>{
+ if(url!=='https://ske-stage.example.invalid/auth/v1/user'||options.headers.Authorization!=='Bearer '+fakeJwt||!providerActive||!sessionActive)return {ok:false};
+ return {ok:true,json:async()=>({id:subject})};
+}});
+const execAdapters={...runtime,
+ verifyIdentity:async args=>{const v=await runtime.verifyIdentity(args);return sessionActive&&v?.sessionId===sessionId?v:null},
+ evaluateDependencyAdmission:async()=>({admissionState:dependency,reasonCode:'synthetic-fixture-no-live-policy'})
+};
+const recoveryKeys=generateKeyPairSync('ed25519'),recoveryTrust={keyId:'independent-recovery',publicKey:recoveryKeys.publicKey};
+let queryCalls=0,failOutcome=false;
+function makeExec(role,{dbActor=people[role],principalOverride={},grantOverride=null}={}){
+ const q=bridge(role,dbActor);
+ return createTrustedExecutor({role,principal:{dbPrincipal:people[role],shineId,sessionId,credentialId,appId:'shine.ske-stage-fixture',app:'doom',generation:14,queuePrincipal:queueActor,...principalOverride},authContext:runtimeAuth,adapters:execAdapters,resolveGrant:async({operation})=>grantOverride??grantMap.get(operation),reviewerTrust:trust,recoveryTrust,transferTrust:p=>verifySyntheticTransfer(p,{app:'doom',generation:14,keyId:'transfer-fixture'},transfer.publicKey)!==null,query:async(sql,args)=>{queryCalls++;if(failOutcome&&sql.includes('finish_executor')&&args[1]==='completed')throw Error('audit unavailable');return q(sql,args)}});
+}
+const call=(ex,op,args)=>ex(executorContracts.find(s=>s.operation===op).sql,args);
+
+const graphExec=makeExec('ske_graph');
+const scopedGraph=createDurableGraphAdapter({query:graphExec,app:'doom',generation:14,includeProvenance:true,reviewerTrust:trust,audit:()=>true,transferIssuer:{keyId:'transfer-fixture',privateKey:transfer.privateKey}});
+const scopedService=createDurableRevocationService({query:graphExec,graph:scopedGraph,app:'doom',generation:14,issuer:{keyId:'checkpoint-fixture',privateKey:signing.privateKey}});
+const durableStore=createDoomSnapshotStore({query:makeExec('ske_doom_store'),generation:14});
+const consumer=createDurableDoomConsumer({store:durableStore,service:scopedService,generation:14,checkpointTrust:{keyId:'checkpoint-fixture',publicKey:signing.publicKey},transferTrust:{keyId:'transfer-fixture',publicKey:transfer.publicKey},reviewerTrust:trust,clock:Date.now,existingCards:[{id:'standalone-fixture'}]});
+
+const authority=()=>createRecoveryAuthority({query:graphExec,generation:14,principal:actor,issuer:{keyId:recoveryTrust.keyId,privateKey:recoveryKeys.privateKey},trust:recoveryTrust});
+const freshCore=(st=durableStore,svc=scopedService)=>createDurableDoomConsumer({store:st,service:svc,generation:14,checkpointTrust:{keyId:'checkpoint-fixture',publicKey:signing.publicKey},transferTrust:{keyId:'transfer-fixture',publicKey:transfer.publicKey},reviewerTrust:trust,clock:Date.now,existingCards:[{id:'standalone-fixture'}]});
+const wrapped=(st=durableStore,svc=scopedService,authz=authority(),minimumSerial=0)=>createAnchoredDoomConsumer({consumer:freshCore(st,svc),store:st,authority:authz,generation:14,principal:actor,trust:recoveryTrust,minimumSerial});
+
+const head=process.env.GITHUB_SHA;
+if(!/^[0-9a-f]{40}$/.test(head??'')||process.env.GITHUB_ACTIONS!=='true')throw Error('CI candidate head required');
+const gateKeys=new Map(stagingGates.map(g=>[g,generateKeyPairSync('ed25519')]));
+const gateTrust=id=>{const k=gateKeys.get(id);return k?{gate:id,active:true,synthetic:true,publicKey:k.publicKey}:null};
+const now=Date.now();
+const evidence=stagingGates.map(g=>signStagingEvidence({contract:'ske-staging-evidence-v1',head,appId:stageApp,environment:'disposable-ci',gate:g,evidenceHash:createHash('sha256').update('synthetic-fixture:'+g).digest('hex'),observedAt:now,expiresAt:now+240000,keyId:g,synthetic:true,publishable:false},gateKeys.get(g).privateKey));
+const route=()=>row("select foundation.evaluate_gateway_route_policy_v1('POST','/v1/knowledge/ske','production',now());");
+check(route().policyState==='not-registered','actual Foundation route registry denies unregistered SKE route');
+const isolation=()=>run("select count(*) from pg_roles where rolname in ('ske_queue','ske_ingest','ske_review','ske_graph_admin','ske_revoke','ske_graph','ske_doom_store') and not rolcanlogin and not rolsuper and not rolbypassrls;")==='7'&&run("select not has_schema_privilege('anon','knowledge','USAGE') and not has_schema_privilege('authenticated','knowledge','USAGE') and not has_table_privilege('foundation_gateway','knowledge.signed_reviewer_receipts','SELECT');")==='t';
+check(isolation(),'actual database role isolation prerequisites');
+const core=wrapped();
+check((await core.sync()).state==='synced','actual signed recovery authority baseline');
+let recoveryCurrent=true,reviewerTrusted=true,overrideEvidence=null;
+const observe=async()=>({environment:'disposable-ci',isolated:true,routeRegistered:route().policyState!=='not-registered',credentialActive:(await runtime.verifyAppCaller({authContext:runtimeAuth,claimedAppId:stageApp}))?.credentialId===credentialId,sessionActive:(await execAdapters.verifyIdentity({authContext:runtimeAuth,claimedAppId:stageApp}))?.shineId===shineId,policyState:dependency,auditHealthy,executorIsolated:isolation(),reviewerTrusted,recoveryCurrent,monitoringHealthy,rollbackReady});
+const gate=createOfflineStagingGate({head,appId:stageApp,trust:gateTrust,readEvidence:async()=>overrideEvidence??evidence,observe,operations:{get:async q=>scopedService.retrieve('get',q),sync:async()=>core.sync(),import:async q=>core.importOne(q)}});
+const get=()=>gate.run({environment:'disposable-ci',operation:'get',args:[exactQ]});
+const result=await get();
+check(result.state==='offline-admitted'&&result.productionState==='HOLD'&&result.result.state==='ok'&&result.result.reviewerReceipt,'actual Foundation runtime identity, grants, audit and constrained signed retrieval');
+check(run("select count(*) from foundation.access_audit_events where app_id="+literal(stageApp)+" and decision='allow';")!=='0','actual durable Foundation access audit receipts');
+check(run("select count(*) from knowledge.executor_admissions a join foundation.access_audit_events f on f.event_id=a.foundation_trace where f.app_id="+literal(stageApp)+";")!=='0','executor admission correlates actual Foundation audit trace');
+check((await gate.run({environment:'disposable-ci',operation:'import',args:[exactQ]})).state==='offline-admitted'&&(await core.preview()).length===1,'anchored signed consumer import through staging gate');
+for(const [name,set,reset] of [['session',()=>sessionActive=false,()=>sessionActive=true],['provider',()=>providerActive=false,()=>providerActive=true],['audit',()=>auditHealthy=false,()=>auditHealthy=true],['defence',()=>dependency='admit-degraded',()=>dependency='admit'],['reviewer',()=>reviewerTrusted=false,()=>reviewerTrusted=true],['recovery',()=>recoveryCurrent=false,()=>recoveryCurrent=true],['monitoring',()=>monitoringHealthy=false,()=>monitoringHealthy=true],['rollback',()=>rollbackReady=false,()=>rollbackReady=true]]){set();check((await get()).state==='held',name+' gate fails closed');reset()}
+flags={veto:true};check((await get()).state==='held','actual Foundation Defence veto denies staged retrieval');flags={};
+overrideEvidence=evidence.slice(1);check((await get()).state==='held','missing signed prerequisite denied');
+overrideEvidence=[...evidence.slice(0,-1),evidence[0]];check((await get()).state==='held','duplicate attestation denied');
+overrideEvidence=[{...evidence[0],signature:'0'.repeat(128)},...evidence.slice(1)];check((await get()).state==='held','forged prerequisite denied');overrideEvidence=null;
+const o=await observe();check(evaluateStagingPrerequisites({head:'0'.repeat(40),appId:stageApp,evidence,trust:gateTrust,observations:o}).state==='held','foreign exact head denied');
+check(evaluateStagingPrerequisites({head,appId:stageApp,evidence,trust:gateTrust,observations:{...o,routeRegistered:true}}).state==='held','unexpected live route denied');
+check(evaluateStagingPrerequisites({head,appId:stageApp,evidence,trust:gateTrust,observations:o,clock:()=>now+240001}).state==='held','expired evidence denied');
+check((await gate.run({environment:'production',operation:'get',args:[exactQ]})).state==='held','production request denied regardless of evidence');
+check((await gate.run({environment:'disposable-ci',operation:'sql',args:['select *']})).state==='held','arbitrary operation denied');
+const g=foundationGrants.get('knowledge.executor.graph.bundle.v1');
+run("insert into foundation.grant_revocations(revocation_id,grant_id,owner_shine_id,reason) values("+[literal(randomUUID()),literal(g),literal(shineId),"'administrative'"].join(',')+");");
+check((await get()).state==='held','actual Foundation grant revocation denies retrieval');
+run("insert into foundation.app_credential_revocations(revocation_id,credential_id,reason) values("+[literal(randomUUID()),literal(credentialId),"'rotated'"].join(',')+");");
+check((await get()).state==='held','actual Foundation credential withdrawal denies staging');
+await denied(()=>run("update foundation.access_audit_events set reason_code='changed' where app_id="+literal(stageApp)+";",'foundation_gateway'),'Foundation audit immutable');
+check(core.standalone()[0].id==='standalone-fixture','standalone remains available');
+console.log('SKE-TGS-003 GO 08 staging: '+count+' cases PASS');
