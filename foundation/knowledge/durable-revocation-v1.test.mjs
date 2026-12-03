@@ -100,11 +100,20 @@ check((await makeGuard(service,generateKeyPairSync('ed25519').publicKey).sync())
 check((await makeGuard({...service,ack:async()=>({state:'unavailable'})}).sync()).state==='held','ack failure holds');
 const before=Number(run('select coalesce(max(sequence),0) from knowledge.revocation_outbox;'));
 const asyncRun=promisify(execFile);
-const tx1="set role ske_revoke; begin; insert into knowledge.edge_withdrawals(edge_id,reason) values("+literal(edge)+",'Synthetic edge removal'); select pg_sleep(0.4); commit;";
+const tx1="set role ske_revoke; begin; insert into knowledge.edge_withdrawals(edge_id,reason) values("+literal(edge)+",'Synthetic edge removal'); select pg_sleep(1.5); commit;";
 const tx2="set role ske_revoke; begin; insert into knowledge.revocation_events(version_id,reason) values("+literal(hidden.version)+",'withdrawn'); commit;";
-const results=await Promise.all([tx1,tx2].map(sql=>asyncRun('psql',[...args,'-c',sql],{encoding:'utf8',timeout:15000,maxBuffer:1024*1024})));
+const runTx=sql=>asyncRun('psql',[...args,'-c',sql],{encoding:'utf8',timeout:15000,maxBuffer:1024*1024});
+const first=runTx(tx1);
+let locked=false;
+for(let i=0;i<20;i++){if(run("select exists(select 1 from pg_locks where locktype='advisory' and objid=74004 and granted);")==='t'){locked=true;break}await new Promise(r=>setTimeout(r,20))}
+check(locked,'first mutation holds transaction ordering lock');
+check(run('select pg_try_advisory_xact_lock(74004::bigint);')==='f','competing connection cannot bypass lock');
+await Promise.all([first,runTx(tx2)]);
 const journal=row('select json_agg(j order by sequence) from knowledge.revocation_outbox j where sequence>'+before+';');
-check(journal.length===2&&journal[0].sequence<journal[1].sequence,'competing mutation transactions recorded ordered outbox');
+check(journal.length===2&&journal[0].sequence<journal[1].sequence&&journal[0].kind==='edge'&&journal[1].kind==='revision','competing mutation transactions recorded ordered outbox');
+const committed=Number(run('select count(*) from knowledge.revocation_outbox;'));
+run("begin; insert into knowledge.revocation_events(version_id,reason) values("+literal(a.version)+",'withdrawn'); rollback;",'ske_revoke');
+check(Number(run('select count(*) from knowledge.revocation_outbox;'))===committed,'rolled back mutation leaves no committed journal event');
 check((await g.sync()).state==='synced'&&g.state().withdrawnEdges.includes(edgeHash),'edge withdrawal delivered without revoking unrelated revision');
 check(g.preview().length===2,'edge withdrawal does not erase knowledge');
 check(!g.state().revoked.includes(persistentRevisionId(hidden.version,hidden.hash)),'undelivered revision not leaked');
