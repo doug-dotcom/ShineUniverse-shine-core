@@ -212,6 +212,10 @@ function createDb(db){if(!/^ske_restore_(stale|current|interrupted)_[0-9a-f]{24}
 function restore(db,archive){if(!created.includes(db))throw Error('unowned target');const t=performance.now();pg('pg_restore',['-h','127.0.0.1','-U','postgres','-d',db,'--exit-on-error','--single-transaction',archive]);return performance.now()-t}
 try{
  floor.initialize();
+ check(run("select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and t.tgname like 'restore_actor_%' and t.tgenabled='O';")==='20','all historical actor checks replaced by active write guards');
+ await denied(()=>run("insert into knowledge.acquisition_jobs(principal,idempotency_key,canonical_key,source_id,rights_id,payload_hash,state) values('"+author+"','spoof-restore','science:spoof-restore:en-AU:global:general',"+literal(ids[0])+","+literal(rightsIds[0])+",repeat('a',64),'queued');",'ske_queue',queueActor),'queue cannot impersonate another principal after repair');
+ await denied(()=>run("update knowledge.acquisition_jobs set principal="+literal(author)+" where principal='postgres';",'ske_queue'),'queue principal mutation denied after repair');
+
  await denied(()=>makeFloor().initialize(),'external floor cannot be reinitialised');
  const live=guarded();
  check((await live.sync()).state==='synced','external floor bootstrapped through actual core');
