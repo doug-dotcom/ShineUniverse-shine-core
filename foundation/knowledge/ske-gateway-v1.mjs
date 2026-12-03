@@ -102,7 +102,7 @@ export function createSkeGateway({adapters,resolvePrincipal,resolveCapability,co
    if(!exact(out,'contract,kind,app,generation,nonce,keyId,payload,signature')||out.contract!=='ske-revocation-v1'||out.kind!==(r.operation==='revocations'?'page':'ack')||out.app!==r.app||out.generation!==r.generation||out.nonce!==r.payload.nonce||typeof out.signature!=='string'||!/^[0-9a-f]{128}$/.test(out.signature))return no();
   }else{
    const expected={get:'state,item,synthetic,publishable',search:'state,items,cursor,synthetic,publishable',traverse:'state,root,edges,synthetic,publishable'};
-   if(!(exact(out,expected[r.operation])||r.operation==='get'&&exact(out,expected.get+',provenance')&&typeof out.provenance==='string'&&createHash('sha256').update(out.provenance,'utf8').digest('hex')===out.item?.evidenceHash)||out.state!=='ok'||out.synthetic!==true||out.publishable!==false)return no();
+   if(!(exact(out,expected[r.operation])||r.operation==='get'&&(exact(out,expected.get+',provenance')||exact(out,expected.get+',provenance,reviewerReceipt'))&&typeof out.provenance==='string'&&createHash('sha256').update(out.provenance,'utf8').digest('hex')===out.item?.evidenceHash)||out.state!=='ok'||out.synthetic!==true||out.publishable!==false)return no();
   }
   if(Buffer.byteLength(JSON.stringify(out),'utf8')>20000)return no();
   return JSON.parse(JSON.stringify(out));
