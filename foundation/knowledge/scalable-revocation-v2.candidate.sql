@@ -39,6 +39,7 @@ grant select,insert on knowledge.revocation_archive to ske_graph;
 create policy acknowledged_hot_delete on knowledge.revocation_deliveries for delete to ske_graph using(knowledge.revocation_scope(app,generation));
 grant delete on knowledge.revocation_deliveries to ske_graph;
 create index ske_revocation_expiry_idx on knowledge.revocation_exposures(app,generation,valid_until_ms);
+create index ske_revocation_external_revision_idx on knowledge.reviewed_pins(app,generation,knowledge.external_revision_id(version_id,content_hash));
 -- Exact acknowledged archive row is mandatory before deleting a hot row; archive is immutable.
 create function knowledge.guard_revocation_archive() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
@@ -78,7 +79,7 @@ begin
  if not exists(select 1 from knowledge.revocation_exposures where app=p_app and generation=p_generation and kind=p_kind and subject_id=sid) and (select count(*) from knowledge.revocation_exposures where app=p_app and generation=p_generation)>=1000 then return false;end if;
  insert into knowledge.revocation_exposures values(p_app,p_generation,p_kind,sid,p_external,expiry) on conflict do nothing;
  if found then insert into knowledge.revocation_scan_state(app,generation) values(p_app,p_generation) on conflict do nothing; update knowledge.revocation_scan_state set checked_epoch=-1,scan_epoch=null,last_kind=null,last_subject=null,next_due=null where app=p_app and generation=p_generation;end if;return true;
-end $;
+end $$;
 create function knowledge.revocation_watermark() returns bigint language sql volatile security invoker set search_path=pg_catalog,knowledge as $$
  select coalesce(max(sequence),0) from knowledge.revocation_outbox
 $$;
@@ -125,7 +126,7 @@ begin
  update knowledge.revocation_streams set delivered=greatest(delivered,through_seq) where app=p_app and generation=p_generation;
  t:=knowledge.now_ms();
  select (scan_epoch is not null or checked_epoch<>knowledge.revocation_watermark() or (next_due is not null and next_due<=t)) into pending from knowledge.revocation_scan_state where app=p_app and generation=p_generation;
- select least(valid_until_ms,t+60000) into expires from knowledge.graph_app_grants where app=p_app and generation=p_generation;
+ select least(g.valid_until_ms,t+60000,s.next_due) into expires from knowledge.graph_app_grants g join knowledge.revocation_scan_state s using(app,generation) where g.app=p_app and g.generation=p_generation;
  return jsonb_build_object('app',p_app,'generation',p_generation,'after',p_after,'through',through_seq,'head',ceiling,'currentHead',head,'pending',pending,'events',events,'checkedAt',t,'checkpointUntil',case when not pending and knowledge.graph_app_allowed(p_app,p_generation) and through_seq=head and expires>t then expires else null end,'synthetic',true);
 end $$;
 -- Legacy v1 clients still fail closed and may retry bounded sweeps on later syncs.
