@@ -224,6 +224,12 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/signed-review-v1.test.mjs
+      - name: Apply SKE constrained executor candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/trusted-executor-v1.candidate.sql
+      - name: SKE native constrained executor and durable admission acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/trusted-executor-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
