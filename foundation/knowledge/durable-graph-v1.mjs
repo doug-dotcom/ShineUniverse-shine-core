@@ -1,3 +1,4 @@
+import {verifyIndividualReview} from './signed-review-v1.mjs';
 import {createVerificationEngine,canonicalDigest} from './verification-v1.mjs';
 import {createGreenKnowledgeAdapter} from './green-reuse-v1.mjs';
 import {createKnowledgeGraph} from './graph-retrieval-v1.mjs';
@@ -9,7 +10,7 @@ const exact=(x,fields)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x
 const context={locale:'en-AU',jurisdiction:'global',units:'metric',audience:'public',profile:'general'};
 const no=()=>({state:'unavailable',synthetic:true,publishable:false});
 export const persistentRevisionId=(id,hash)=>canonicalDigest(JSON.stringify(['ske-db-revision-v1',id,hash]));
-export function createDurableGraphAdapter({query,app,generation,audit,transferIssuer=null,includeProvenance=false}){
+export function createDurableGraphAdapter({query,app,generation,audit,transferIssuer=null,includeProvenance=false,reviewerTrust=null}){
  if(typeof query!=='function'||typeof audit!=='function'||!['doom','shine-ai'].includes(app)||!Number.isSafeInteger(generation)||generation<1)throw Error('invalid graph executor');
  async function call(op,q){
   try{
@@ -29,6 +30,7 @@ export function createDurableGraphAdapter({query,app,generation,audit,transferIs
     const engine=createVerificationEngine({readStaged:()=>({jobState:'staged',author:'ske-synthetic-ingest',candidate:x.candidate}),rights:new Map(),evidence:new Map(),reviewers:new Map(),clock:()=>b.nowMs});
     const record=engine.register(p.version_id);
     if(record.contentHash!==p.content_hash)return no();
+    if((reviewerTrust!==null||Object.hasOwn(x,'reviewerReceipt'))&&!verifyIndividualReview(x.reviewerReceipt,{versionId:p.version_id,revisionId:persistentRevisionId(p.version_id,p.content_hash),contentHash:p.content_hash,evidenceHash:p.evidence_hash,attestationHash:p.attestation_hash,receiptId:p.receipt_id,validUntil:p.valid_until_ms},reviewerTrust,b.nowMs))return no();
     const revisionId=persistentRevisionId(p.version_id,p.content_hash),canonicalKey=record.candidate.canonicalKey;
     if(pins.has(app+':'+canonicalKey)||byId.has(p.id))return no();
     const v={...record,id:revisionId};const receipt={id:revisionId,contentHash:p.content_hash,evidenceHash:p.evidence_hash,validUntil:p.valid_until_ms,synthetic:true,publishable:false};
@@ -50,10 +52,10 @@ export function createDurableGraphAdapter({query,app,generation,audit,transferIs
    const sessions=new Map([['scoped-db-executor',{app,synthetic:true,active:true,policyGeneration:generation,validUntil:b.nowMs+1,capabilities:['get','search','traverse']}]]);
    const graph=createKnowledgeGraph({green,policies,sessions,nodes,domains:b.domains,edges,edgeReviews,clock:()=>b.nowMs,audit});
    const out=graph.call('scoped-db-executor',op,q);
-   if(includeProvenance&&op==='get'&&out.state==='ok'){
+   if((includeProvenance||reviewerTrust!==null)&&op==='get'&&out.state==='ok'){
     const row=b.pins.find(x=>persistentRevisionId(x.pin.version_id,x.pin.content_hash)===out.item.revisionId);
     if(!row||canonicalDigest(row.evidenceJson)!==out.item.evidenceHash)return no();
-    const result={...out,provenance:row.evidenceJson};
+    const result={...out,provenance:row.evidenceJson,...(reviewerTrust!==null?{reviewerReceipt:row.reviewerReceipt}:{})};
     return Buffer.byteLength(JSON.stringify(result),'utf8')<=q.maxContextBytes?result:no();
    }
    // Materialisation is request-scoped. Never expose ephemeral graph cursor/feed as durable.
