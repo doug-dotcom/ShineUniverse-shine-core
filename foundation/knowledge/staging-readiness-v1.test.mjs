@@ -1,5 +1,9 @@
 import {createSupabaseRuntimeAdapters} from '../runtime/supabase-runtime-adapters-v1.mjs';
-import {createOfflineStagingGate,stagingGates,signStagingEvidence,evaluateStagingPrerequisites} from './staging-readiness-v1.mjs';
+import {createExternalRecoveryFloor,createExternallyFencedAuthority} from './external-recovery-floor-v1.mjs';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createOfflineStagingGate,stagingGates,signStagingEvidence,evaluateStagingPrerequisites,evaluateStagingMonitoring} from './staging-readiness-v1.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {createRecoveryAuthority,createAnchoredDoomConsumer,recoveryManifest,verifyRecoveryAnchor} from './durable-recovery-v1.mjs';
 import {createScalableRevocationFeed,verifyScalablePage} from './scalable-revocation-v2.mjs';
@@ -101,7 +105,7 @@ const nonce=()=>randomBytes(32).toString('hex');
 const rawQuery=bridge('ske_graph',actor),query=createScopedGatewayExecutor({query:rawQuery,app:'doom',generation:14});
 const graph=createDurableGraphAdapter({query,app:'doom',generation:14,includeProvenance:true,reviewerTrust:trust,audit:()=>true,transferIssuer:{keyId:'transfer-fixture',privateKey:transfer.privateKey}});
 const service=createDurableRevocationService({query,graph,app:'doom',generation:14,issuer:{keyId:'checkpoint-fixture',privateKey:signing.privateKey}});
-const shineId='11111111-1111-4111-8111-111111111111',sessionId='22222222-2222-4222-8222-222222222222',credentialId='33333333-3333-4333-8333-333333333333';
+const shineId=randomUUID(),sessionId=randomUUID(),credentialId=randomUUID();
 const principal={synthetic:true,active:true,app:'doom',appId:'shine.ske-stage-fixture',shineId,sessionId,credentialId,generation:14,keyId:'caller-fixture',validUntil:until,publicKey:caller.publicKey};
 const auth={syntheticTransport:'trusted-fixture'};
 const scopes=['get','search','traverse','revocations','ack'].map(x=>({scope:'knowledge.'+x+'.v1',purpose:'knowledge.public-learning',resourceCategory:'knowledge.synthetic-public'}));
@@ -201,10 +205,21 @@ const route=()=>row("select foundation.evaluate_gateway_route_policy_v1('POST','
 check(route().policyState==='not-registered','actual Foundation route registry denies unregistered SKE route');
 const isolation=()=>run("select count(*) from pg_roles where rolname in ('ske_queue','ske_ingest','ske_review','ske_graph_admin','ske_revoke','ske_graph','ske_doom_store') and not rolcanlogin and not rolsuper and not rolbypassrls;")==='7'&&run("select not has_schema_privilege('anon','knowledge','USAGE') and not has_schema_privilege('authenticated','knowledge','USAGE') and not has_table_privilege('foundation_gateway','knowledge.signed_reviewer_receipts','SELECT');")==='t';
 check(isolation(),'actual database role isolation prerequisites');
-const core=wrapped();
-check((await core.sync()).state==='synced','actual signed recovery authority baseline');
+const temp=mkdtempSync(join(tmpdir(),'ske-stage-floor-'));
+try{
+const floorKeys=generateKeyPairSync('ed25519'),floorTrust={keyId:'stage-independent-floor',publicKey:floorKeys.publicKey};
+const floor=createExternalRecoveryFloor({path:join(temp,'floor.json'),generation:14,principal:actor,issuer:{keyId:floorTrust.keyId,privateKey:floorKeys.privateKey},trust:floorTrust,anchorTrust:recoveryTrust});
+floor.initialize();
+const fenced=createExternallyFencedAuthority({authority:authority(),floor,generation:14,principal:actor,anchorTrust:recoveryTrust,epoch:1});
+const core=wrapped(durableStore,scopedService,fenced);
+check((await core.sync()).state==='synced','actual external signed recovery authority baseline');
+const monitor=()=>{
+ const rows=row("select json_build_object('unmatchedAdmissions',count(*) filter(where o.request_id is null),'oldestPendingMs',coalesce(max(greatest(0,knowledge.now_ms()-a.admitted_ms)) filter(where o.request_id is null),0)) from knowledge.executor_admissions a left join knowledge.executor_outcomes o using(request_id) join knowledge.executor_grants g on g.id=a.grant_id where g.app_id="+literal(stageApp)+";");
+ return evaluateStagingMonitoring({observedAt:Date.now(),...rows,revocationPending:false,checkpointExpired:false,recoveryMismatch:false,capacityHold:false});
+};
+check(monitor(),'actual scoped durable audit has no unmatched admissions');
 let recoveryCurrent=true,reviewerTrusted=true,overrideEvidence=null;
-const observe=async()=>({environment:'disposable-ci',isolated:true,routeRegistered:route().policyState!=='not-registered',credentialActive:(await runtime.verifyAppCaller({authContext:runtimeAuth,claimedAppId:stageApp}))?.credentialId===credentialId,sessionActive:(await execAdapters.verifyIdentity({authContext:runtimeAuth,claimedAppId:stageApp}))?.shineId===shineId,policyState:dependency,auditHealthy,executorIsolated:isolation(),reviewerTrusted,recoveryCurrent,monitoringHealthy,rollbackReady});
+const observe=async()=>({environment:'disposable-ci',isolated:true,routeRegistered:route().policyState!=='not-registered',credentialActive:(await runtime.verifyAppCaller({authContext:runtimeAuth,claimedAppId:stageApp}))?.credentialId===credentialId,sessionActive:(await execAdapters.verifyIdentity({authContext:runtimeAuth,claimedAppId:stageApp}))?.shineId===shineId,policyState:dependency,auditHealthy,executorIsolated:isolation(),reviewerTrusted:reviewerTrusted&&verifyIndividualReview(signedA,{revisionId:signedA.body.revisionId,contentHash:signedA.body.contentHash,evidenceHash:signedA.body.evidenceHash,validUntil:until},trust,Date.now()),recoveryCurrent:recoveryCurrent&&floor.read().epoch===1&&floor.read().anchor!==null,monitoringHealthy:monitoringHealthy&&monitor(),rollbackReady});
 const gate=createOfflineStagingGate({head,appId:stageApp,trust:gateTrust,readEvidence:async()=>overrideEvidence??evidence,observe,operations:{get:async q=>scopedService.retrieve('get',q),sync:async()=>core.sync(),import:async q=>core.importOne(q)}});
 const get=()=>gate.run({environment:'disposable-ci',operation:'get',args:[exactQ]});
 const result=await get();
@@ -229,4 +244,7 @@ run("insert into foundation.app_credential_revocations(revocation_id,credential_
 check((await get()).state==='held','actual Foundation credential withdrawal denies staging');
 await denied(()=>run("update foundation.access_audit_events set reason_code='changed' where app_id="+literal(stageApp)+";",'foundation_gateway'),'Foundation audit immutable');
 check(core.standalone()[0].id==='standalone-fixture','standalone remains available');
+check(!evaluateStagingMonitoring({observedAt:Date.now()-31000,unmatchedAdmissions:0,oldestPendingMs:0,revocationPending:false,checkpointExpired:false,recoveryMismatch:false,capacityHold:false}),'stale monitoring observation denied');
+check(!evaluateStagingMonitoring({observedAt:Date.now(),unmatchedAdmissions:1,oldestPendingMs:100,revocationPending:false,checkpointExpired:false,recoveryMismatch:false,capacityHold:false}),'unmatched admission triggers hold');
+}finally{rmSync(temp,{recursive:true,force:true})}
 console.log('SKE-TGS-003 GO 08 staging: '+count+' cases PASS');
