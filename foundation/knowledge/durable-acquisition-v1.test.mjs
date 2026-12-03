@@ -1,5 +1,6 @@
 import {execFileSync,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createDurableAcquisitionAdapter,processSyntheticLease} from './durable-acquisition-v1.mjs';
 import {createAcquisitionEngine} from './acquisition-v1.mjs';
 import {createVerificationEngine} from './verification-v1.mjs';
 // Explicit disposable localhost-only acceptance. No production credentials or provider calls.
@@ -62,6 +63,17 @@ const last=claim();check(last.attempts===3,'third attempt');
 check(fail(last).state==='quarantined','retry exhaustion');
 check(claim()===null,'no fourth attempt');
 const conflict=submit('conflict','one'),lc=claim();check(lc.id===conflict.id&&complete(lc,generate('one','Changed summary','Changed claim')).state==='quarantined','changed canonical concept quarantined');
+// Test-only psql bridge for fixed adapter queries, not a runtime SQL transport.
+const adapter=createDurableAcquisitionAdapter({query:async(sql,params)=>{
+ const command=sql.replace(/\$(\d+)/g,(_,n)=>typeof params[Number(n)-1]==='number'||typeof params[Number(n)-1]==='boolean'?String(params[Number(n)-1]):literal(params[Number(n)-1]));
+ const s=run(command+';');return {rows:s?s.split('\n').map(line=>({result:JSON.parse(line)})):[]};
+}});
+const adapterJob=await adapter.submit({idempotencyKey:'adapter-fixture',canonicalKey:key('adapter'),sourceId:source,rightsId});
+const [adapterLease]=await adapter.claim();check(adapterLease.id===adapterJob.id,'parameterised adapter claim');
+const workerFixtures=new Map([[uri,{synthetic:true,extracted:['Synthetic source note'],understanding:'Fictional comprehension',draft:{summary:'Adapter synthetic explanation',claims:[{proposition:'Adapter synthetic claim',locator:'fixture:1',uncertainty:'Synthetic only'}]},transientFailures:1}]]);
+const work=job=>processSyntheticLease({adapter,job,rights:fixtureRights,fixtures:workerFixtures,clock:()=>1000,assetUri:uri});
+check((await work(adapterLease)).state==='retry','actual worker retry persisted');
+const [secondLease]=await adapter.claim();check(secondLease.attempts===2&&(await work(secondLease)).state==='staged','actual worker completes after durable retry');
 const later=submit('withdraw','withdraw'),ll=claim();check(ll.id===later.id,'withdrawal fixture leased');
 run("insert into knowledge.source_rights_withdrawals(rights_id,reason) values ("+literal(rightsId)+",'synthetic withdrawal');",'ske_rights');
 check(complete(ll,generate('withdraw')).state==='quarantined','rights withdrawal prevents completion');
