@@ -242,6 +242,10 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/durable-recovery-v1.test.mjs
+      - name: SKE actual logged full-schema capacity benchmark
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/full-schema-v1.bench.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
