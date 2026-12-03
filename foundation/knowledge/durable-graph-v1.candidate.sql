@@ -149,15 +149,22 @@ begin
  insert into knowledge.reviewed_edges(app,generation,from_pin,to_pin,edge_type,rationale,valid_until_ms,edge_hash) values(p_app,p_generation,p_from,p_to,p_type,p_reason,p_until,knowledge.edge_digest(p_app,p_generation,p_from,p_to,p_type,p_reason,p_until,session_user,a.pin_hash,b.pin_hash)) returning * into x;return x.id;
 end $$;
 -- Bounded domain search and graph materialisation. No untrusted direct SQL, no public endpoint.
-create function knowledge.graph_bundle(p_app text,p_generation int,p_domain text,p_children boolean,p_limit int) returns jsonb language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+create function knowledge.guard_edge_withdrawal() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+begin
+ perform pg_advisory_xact_lock(74004::bigint);
+ if current_user<>'ske_revoke' then raise exception 'withdrawal denied' using errcode='23514';end if;
+ new.withdrawn_at:=clock_timestamp();return new;
+end $$;
+create trigger graph_edge_withdrawal_gate before insert on knowledge.edge_withdrawals for each row execute function knowledge.guard_edge_withdrawal();
+create function knowledge.graph_bundle(p_app text,p_generation int,p_domain text,p_children boolean,p_limit int,p_root text default null,p_exact boolean default false) returns jsonb language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare pins jsonb; edges jsonb; ds jsonb; result jsonb;
 begin
- if current_user<>'ske_graph' or not knowledge.graph_app_allowed(p_app,p_generation) or p_limit is null or p_limit<1 or p_limit>20 or p_children is null then return null;end if;
+ if current_user<>'ske_graph' or not knowledge.graph_app_allowed(p_app,p_generation) or p_limit is null or p_limit<1 or p_limit>20 or p_children is null or p_exact is null or (p_exact and p_root is null) then return null;end if;
  perform pg_advisory_xact_lock(74004::bigint);
  if not knowledge.graph_app_allowed(p_app,p_generation) then return null;end if;
  with recursive scope(domain_key,depth) as (select domain_key,0 from knowledge.domain_links where p_domain is null or domain_key=p_domain union all select d.domain_key,s.depth+1 from knowledge.domain_links d join scope s on d.parent_key=s.domain_key where p_domain is not null and p_children and s.depth<8),
- bounded as materialized(select p.*,co.canonical_key,d.domain_key from knowledge.reviewed_pins p join knowledge.concept_versions v on v.id=p.version_id join knowledge.concepts co on co.id=v.concept_id join knowledge.domains d on d.id=co.domain_id where p.app=p_app and p.generation=p_generation and d.domain_key in(select domain_key from scope) order by co.canonical_key,p.id limit 100),
- eligible as materialized(select * from bounded b where knowledge.pin_current((select p from knowledge.reviewed_pins p where p.id=b.id)) order by canonical_key,id limit p_limit)
+ bounded as materialized(select p.*,co.canonical_key,d.domain_key from knowledge.reviewed_pins p join knowledge.concept_versions v on v.id=p.version_id join knowledge.concepts co on co.id=v.concept_id join knowledge.domains d on d.id=co.domain_id where p.app=p_app and p.generation=p_generation and d.domain_key in(select domain_key from scope) and (not p_exact or co.canonical_key=p_root) order by (co.canonical_key=p_root) desc nulls last,co.canonical_key,p.id limit 100),
+ eligible as materialized(select * from bounded b where knowledge.pin_current((select p from knowledge.reviewed_pins p where p.id=b.id)) order by (canonical_key=p_root) desc nulls last,canonical_key,id limit p_limit)
  select coalesce(jsonb_agg(jsonb_build_object('pin',to_jsonb(e),'candidate',ac.payload,'evidenceJson',knowledge.persisted_evidence_json(e.version_id)) order by e.canonical_key),'[]'::jsonb) into pins from eligible e join knowledge.revision_lineage l on l.version_id=e.version_id join knowledge.acquisition_candidates ac on ac.id=l.candidate_id;
  select coalesce(jsonb_agg(to_jsonb(e) order by e.id),'[]'::jsonb) into edges from (select e.* from knowledge.reviewed_edges e where e.app=p_app and e.generation=p_generation and e.from_pin in(select (x->'pin'->>'id')::uuid from jsonb_array_elements(pins) x) and e.to_pin in(select (x->'pin'->>'id')::uuid from jsonb_array_elements(pins) x) and knowledge.edge_current(e) order by e.id limit 100) e;
  select coalesce(jsonb_agg(jsonb_build_object('key',domain_key,'parent',parent_key) order by domain_key),'[]'::jsonb) into ds from knowledge.domain_links;
@@ -168,8 +175,9 @@ revoke all on knowledge.domain_links,knowledge.graph_app_grants,knowledge.review
 revoke all on all functions in schema knowledge from public,anon,authenticated,service_role,ske_read;
 grant execute on function knowledge.now_ms() to ske_graph_admin,ske_graph;
 grant execute on function knowledge.guard_domain_link(),knowledge.guard_graph_grant() to ske_graph_admin;
+grant execute on function knowledge.guard_edge_withdrawal() to ske_revoke;
 grant execute on function knowledge.graph_app_allowed(text,int),knowledge.pin_digest(text,int,uuid,uuid,text,text,text,bigint,name),knowledge.pin_current(knowledge.reviewed_pins),knowledge.edge_digest(text,int,uuid,uuid,text,text,bigint,name,text,text),knowledge.edge_current(knowledge.reviewed_edges) to ske_graph,ske_review;
 grant execute on function knowledge.guard_reviewed_pin(),knowledge.guard_reviewed_edge(),knowledge.pin_revision(text,int,uuid,bigint),knowledge.review_edge(text,int,uuid,uuid,text,text,bigint) to ske_review;
-grant execute on function knowledge.graph_bundle(text,int,text,boolean,int),knowledge.current_revision(uuid),knowledge.durable_status(uuid),knowledge.content_digest(uuid),knowledge.legacy_content_digest(uuid),knowledge.canonical_candidate_json(text,text,text,text,text,text,jsonb,text),knowledge.persisted_evidence_body(uuid),knowledge.persisted_evidence_json(uuid),knowledge.persisted_evidence_hash(uuid),knowledge.evidence_body(uuid,text,int,text,text,uuid,text,text,text,text,text,bigint,bigint),knowledge.durable_review_digest(uuid,text,text,name,text,text,timestamptz,uuid),knowledge.review_manifest_digest(uuid),knowledge.rights_eligible(uuid,timestamptz) to ske_graph;
+grant execute on function knowledge.graph_bundle(text,int,text,boolean,int,text,boolean),knowledge.current_revision(uuid),knowledge.durable_status(uuid),knowledge.content_digest(uuid),knowledge.legacy_content_digest(uuid),knowledge.canonical_candidate_json(text,text,text,text,text,text,jsonb,text),knowledge.persisted_evidence_body(uuid),knowledge.persisted_evidence_json(uuid),knowledge.persisted_evidence_hash(uuid),knowledge.evidence_body(uuid,text,int,text,text,uuid,text,text,text,text,text,bigint,bigint),knowledge.durable_review_digest(uuid,text,text,name,text,text,timestamptz,uuid),knowledge.review_manifest_digest(uuid),knowledge.rights_eligible(uuid,timestamptz) to ske_graph;
 reset role;
 commit;
