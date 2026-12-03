@@ -236,6 +236,12 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/scalable-revocation-v2.test.mjs
+      - name: Apply SKE durable recovery candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-recovery-v1.candidate.sql
+      - name: SKE native nonce retention and anchored recovery acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-recovery-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
