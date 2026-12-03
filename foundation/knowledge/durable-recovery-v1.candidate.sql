@@ -95,7 +95,7 @@ create table knowledge.doom_recovery_anchors(
  generation int not null,principal name not null default session_user check(principal=session_user),
  serial bigint not null check(serial>0),previous_hash text not null check(previous_hash ~ '^[0-9a-f]{64}$'),
  state_hash text not null check(state_hash ~ '^[0-9a-f]{64}$'),through_seq bigint not null check(through_seq>=0),
- envelope jsonb not null check(octet_length(envelope::text)<=12000),
+ envelope jsonb not null check(octet_length(envelope::text)<=48000),
  primary key(generation,principal,serial)
 );
 alter table knowledge.doom_recovery_anchors enable row level security;
@@ -112,7 +112,7 @@ begin
  if current_setting('transaction_isolation')<>'read committed' or p_app<>'doom' or not knowledge.graph_app_allowed('doom',g) then return false;end if;
  perform pg_advisory_xact_lock(74004::bigint);
  b:=e->'body';select * into prev from knowledge.doom_recovery_anchors where generation=g order by serial desc limit 1;
- if b->>'contract' is distinct from 'ske-doom-recovery-v1' or b->>'app' is distinct from 'doom' or (b->>'generation')::int is distinct from g or b->>'principal' is distinct from session_user::text or (b->>'serial')::bigint is distinct from coalesce(prev.serial,0)+1 or b->>'previousHash' is distinct from coalesce(prev.state_hash,repeat('0',64)) or (b->>'through')::bigint<coalesce(prev.through_seq,0) or (b->>'through')::bigint>coalesce((select acknowledged from knowledge.revocation_streams where app='doom' and generation=g),0) or e->>'signature' !~ '^[0-9a-f]{128}$' then return false;end if;
+ if e->>'signature' is null or b->>'stateHash' is null or b->>'contract' is distinct from 'ske-doom-recovery-v1' or b->>'app' is distinct from 'doom' or (b->>'generation')::int is distinct from g or b->>'principal' is distinct from session_user::text or (b->>'serial')::bigint is distinct from coalesce(prev.serial,0)+1 or b->>'previousHash' is distinct from coalesce(prev.state_hash,repeat('0',64)) or (b->>'through')::bigint<coalesce(prev.through_seq,0) or (b->>'through')::bigint>coalesce((select acknowledged from knowledge.revocation_streams where app='doom' and generation=g),0) or e->>'signature' !~ '^[0-9a-f]{128}$' then return false;end if;
  insert into knowledge.doom_recovery_anchors(generation,serial,previous_hash,state_hash,through_seq,envelope) values(g,(b->>'serial')::bigint,b->>'previousHash',b->>'stateHash',(b->>'through')::bigint,e);return true;
 end $$;
 revoke all on knowledge.gateway_nonce_archive,knowledge.doom_history_archive,knowledge.doom_recovery_anchors from public,anon,authenticated,service_role,ske_read;
