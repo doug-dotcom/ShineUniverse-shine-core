@@ -20,7 +20,10 @@ export function createDurableAcquisitionAdapter({query}){
 export async function processSyntheticLease({adapter,job,rights,fixtures,clock,assetUri}){
  const parts=job.canonical_key.split(':');
  if(parts.length!==5||!canon(job.canonical_key)||!uuid(job.rights_id)||!/^https:\/\/example\.invalid\/[a-z0-9/-]{1,160}$/.test(assetUri))throw Error('invalid synthetic lease');
- const a=createAcquisitionEngine({rights,fixtures,clock});
+ if(!Number.isInteger(job.attempts)||job.attempts<1||job.attempts>3)throw Error('invalid durable attempt');
+ const f=fixtures.get(assetUri),localFixtures=new Map(fixtures);
+ if(f&&Number.isInteger(f.transientFailures))localFixtures.set(assetUri,{...f,transientFailures:f.transientFailures>=job.attempts?1:0});
+ const a=createAcquisitionEngine({rights,fixtures:localFixtures,clock});
  const submitted=a.submit({assetUri,conceptKey:parts[1],dataClass:'synthetic-public',domain:parts[0],idempotencyKey:'durable-fixture',locale:'en-AU',paidBudget:0,rightsId:job.rights_id});
  if(submitted.state==='quarantined')return adapter.fail(job,false);
  const result=a.run(submitted.id);
