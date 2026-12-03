@@ -8,7 +8,7 @@ do $$
 declare r text; n int;
 begin
  select count(*) into n from pg_class c join pg_namespace s on s.oid=c.relnamespace where s.nspname='knowledge' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity;
- if n<>15 then raise exception 'expected 15 forced RLS tables, got %',n; end if;
+ if n<>16 then raise exception 'expected 16 forced RLS tables, got %',n; end if;
  select count(*) into n from pg_indexes where schemaname='knowledge' and indexname in ('ske_concepts_domain_key_idx','ske_claims_version_idx','ske_evidence_claim_idx','ske_evidence_rights_idx','ske_relationships_from_idx','ske_relationships_to_idx','ske_revocations_version_idx','ske_snapshots_app_version_idx');
  if n<>8 then raise exception 'expected 8 SKE retrieval indexes, got %',n; end if;
  foreach r in array array['anon','authenticated','service_role','ske_read'] loop
@@ -20,9 +20,9 @@ begin
 end $$;
 set local role ske_ingest;
 insert into knowledge.domains values ('00000000-0000-4000-8000-000000000001','synthetic');
-insert into knowledge.concepts values ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','synthetic-concept');
+insert into knowledge.concepts values ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','synthetic:synthetic-concept:en-AU:global:general');
 insert into knowledge.concept_versions(id,concept_id,revision,locale,classification,summary,content_hash) values
- ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000002',1,'en-AU','public','Fictional fixture',repeat('a',64));
+ ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000002',1,'en-AU','public','Fictional fixture',encode(sha256(convert_to(knowledge.canonical_candidate_json('synthetic:synthetic-concept:en-AU:global:general','synthetic','en-AU','global','general','Fictional fixture','[{"proposition":"Synthetic claim","locator":"fixture locator","uncertainty":"synthetic","sourceUri":"https://example.invalid/fixture","rightsId":"00000000-0000-4000-8000-000000000006","proofHash":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]'::jsonb,'Fixture attribution'),'UTF8')),'hex'));
 insert into knowledge.claims values ('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000003','Synthetic claim','global','general',now()+interval '2 days','synthetic');
 insert into knowledge.sources values ('00000000-0000-4000-8000-000000000005','https://example.invalid/fixture','Synthetic source',now());
 insert into knowledge.source_rights values ('00000000-0000-4000-8000-000000000006','00000000-0000-4000-8000-000000000005','Synthetic licence','Fixture rights evidence',true,'Fixture attribution','global',now()+interval '2 days');
@@ -89,9 +89,37 @@ do $$ begin
  begin insert into knowledge.claims values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','late claim','global','general',now()+interval '2 days','synthetic'); raise exception 'sealed claim append succeeded'; exception when check_violation then null; end;
 end $$;
 set local role ske_publish;
-insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('c',64),now()+interval '1 hour');
+do $$ begin
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'publication without receipt'; exception when check_violation then null; end;
+ begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until)
+ select '00000000-0000-4000-8000-000000000014',v.id,v.content_hash,knowledge.review_manifest_digest(v.id),
+ knowledge.receipt_digest('00000000-0000-4000-8000-000000000014',v.id,v.content_hash,knowledge.review_manifest_digest(v.id),current_user,session_user,'ske-verification-v1',now()+interval '2 hours'),'ske-verification-v1',now()+interval '2 hours'
+ from knowledge.concept_versions v where v.id='00000000-0000-4000-8000-000000000003'; raise exception 'publisher forged receipt'; exception when insufficient_privilege then null; end;
+end $$;
+set local role ske_review;
+do $$ begin
+ begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until) select '00000000-0000-4000-8000-000000000014',id,content_hash,knowledge.review_manifest_digest(id),repeat('f',64),'ske-verification-v1',now()+interval '2 hours' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'arbitrary receipt digest accepted'; exception when check_violation then null; end;
+ begin insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until) select '00000000-0000-4000-8000-000000000014',id,content_hash,repeat('f',64),knowledge.receipt_digest('00000000-0000-4000-8000-000000000014',id,content_hash,repeat('f',64),current_user,session_user,'ske-verification-v1',now()+interval '2 hours'),'ske-verification-v1',now()+interval '2 hours' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'altered manifest accepted'; exception when check_violation then null; end;
+end $$;
+insert into knowledge.revision_receipts(id,version_id,content_hash,manifest_hash,receipt_hash,policy,valid_until)
+ select '00000000-0000-4000-8000-000000000014',v.id,v.content_hash,knowledge.review_manifest_digest(v.id),
+ knowledge.receipt_digest('00000000-0000-4000-8000-000000000014',v.id,v.content_hash,knowledge.review_manifest_digest(v.id),current_user,session_user,'ske-verification-v1',now()+interval '2 hours'),'ske-verification-v1',now()+interval '2 hours'
+ from knowledge.concept_versions v where v.id='00000000-0000-4000-8000-000000000003';
+set local role ske_publish;
+do $$ begin
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('c',64),now()+interval '1 hour','00000000-0000-4000-8000-000000000014'); raise exception 'arbitrary content hash accepted'; exception when check_violation then null; end;
+end $$;
+insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id)
+ select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003';
 do $$ begin
  begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until) values(gen_random_uuid(),'00000000-0000-4000-8000-000000000003','doom','public','global',repeat('d',64),now()+interval '3 days'); raise exception 'expired rights allowed'; exception when check_violation then null; end;
+end $$;
+set local role ske_ingest;
+insert into knowledge.concept_versions(id,concept_id,revision,locale,classification,summary,content_hash)
+ values ('00000000-0000-4000-8000-000000000015','00000000-0000-4000-8000-000000000002',2,'en-AU','quarantined','New synthetic revision',repeat('d',64));
+set local role ske_publish;
+do $$ begin
+ begin insert into knowledge.publication_snapshots(id,version_id,app_id,audience,territory,content_hash,valid_until,receipt_id) select gen_random_uuid(),id,'doom','public','global',content_hash,now()+interval '1 hour','00000000-0000-4000-8000-000000000014' from knowledge.concept_versions where id='00000000-0000-4000-8000-000000000003'; raise exception 'superseded version published'; exception when check_violation then null; end;
 end $$;
 set local role ske_rights;
 insert into knowledge.source_rights_withdrawals(rights_id,reason) values('00000000-0000-4000-8000-000000000006','synthetic withdrawal');
