@@ -44,6 +44,8 @@ jobs:
         run: node --test foundation/knowledge/dashboard-v3.test.mjs
       - name: SKE full-schema capacity evidence acceptance
         run: node --test foundation/knowledge/capacity-evidence-v1.test.mjs
+      - name: SKE offline staging prerequisite contract acceptance
+        run: node --test foundation/knowledge/staging-readiness-v1.contract.test.mjs
       - run: node --test foundation/operations/audit-revocation-report-v1.test.mjs
       - run: node foundation/integration-kit/verify-object-registry-v1.mjs
       - run: node --test foundation/integration-kit/verify-app-ownership-boundaries-v1.test.mjs
