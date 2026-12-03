@@ -51,7 +51,7 @@ begin
  if current_user<>'ske_queue' or new.principal<>session_user or new.paid_cost<>0 then raise exception 'queue role/budget' using errcode='23514'; end if;
  if tg_op='INSERT' then
   if new.correction_id is not null and not exists(select 1 from knowledge.correction_intents i where i.id=new.correction_id and i.queue_principal=session_user and i.canonical_key=new.canonical_key and i.source_id=new.source_id and i.rights_id=new.rights_id) then raise exception 'correction job binding' using errcode='23514';end if;
-  if new.attempts<>0 or new.state not in ('queued','quarantined') or new.payload_hash is distinct from case when new.correction_id is null then knowledge.queue_hash(new.canonical_key,new.source_id,new.rights_id) else knowledge.correction_job_hash(new.correction_id,new.canonical_key,new.source_id,new.rights_id) end or (new.state='queued' and not knowledge.queue_admitted(new.source_id,new.rights_id)) then raise exception 'invalid queue admission' using errcode='23514'; end if;
+  if new.attempts<>0 or new.state not in ('queued','quarantined') or new.payload_hash is distinct from (case when new.correction_id is null then knowledge.queue_hash(new.canonical_key,new.source_id,new.rights_id) else knowledge.correction_job_hash(new.correction_id,new.canonical_key,new.source_id,new.rights_id) end) or (new.state='queued' and not knowledge.queue_admitted(new.source_id,new.rights_id)) then raise exception 'invalid queue admission' using errcode='23514'; end if;
  else
   if old.state in ('staged','duplicate','quarantined') then raise exception 'terminal job immutable' using errcode='23514'; end if;
   if new.state='leased' then
