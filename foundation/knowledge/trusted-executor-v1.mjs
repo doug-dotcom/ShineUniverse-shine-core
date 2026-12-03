@@ -65,11 +65,13 @@ export function createTrustedExecutor({query,role,principal,authContext,adapters
   const spec=bySql.get(sql);
   if(!spec||spec.role!==role||!Array.isArray(params)||params.length!==spec.arity||params.some(v=>v!==null&&!['string','number','boolean'].includes(typeof v)||typeof v==='number'&&!Number.isFinite(v))||Buffer.byteLength(JSON.stringify(params))>70000)throw Error('executor operation denied');
   const args=Object.freeze([...params]),op=spec.operation;
+  if(op==='acquisition.submit'&&args[4]!==0||op==='correction.submit'&&args[2]!==0)throw Error('zero budget required');
   if(role==='ske_graph'&&(args[0]!==p.app||args[1]!==p.generation)||role==='ske_doom_store'&&args[0]!==p.generation||op==='pin.issue'&&(args[0]!==p.app||args[1]!==p.generation)||op==='correction.request'&&args[4]!==p.queuePrincipal)throw Error('executor scope denied');
+  if(op==='key.issue'&&(!finite(args[2])||args[2]<1||!hex(args[3])||!finite(args[4])||!finite(args[5])||args[5]<=args[4]))throw Error('invalid key contract');
   if(op==='review.seal'){const e=JSON.parse(args[2]);if(e?.body?.versionId!==args[0]||e?.body?.keyId!==args[1]||e?.body?.reviewer!==p.dbPrincipal||!reviewOk(e))throw Error('review signature denied')}
   if(op==='snapshot.stage'){
    const s=JSON.parse(args[4]);
-   if(s?.generation!==p.generation||s?.synthetic!==true||s?.publishable!==false||!s.signedTransfer||!verifyIndividualReview(s.reviewerReceipt,s.signedTransfer,reviewerTrust,clock())||!transferTrust||!transferTrust(s.signedTransfer)||hash(s.evidenceJson)===null)throw Error('snapshot signature denied');
+   if(s?.generation!==p.generation||s?.synthetic!==true||s?.publishable!==false||!s.signedTransfer||!verifyIndividualReview(s.reviewerReceipt,s.signedTransfer,reviewerTrust,clock())||!transferTrust||!transferTrust(s.signedTransfer)||typeof s.evidenceJson!=='string'||s.canonicalKey!==args[1]||s.revisionId!==args[2]||s.previousRevision!==args[3]||s.signedTransfer.canonicalKey!==s.canonicalKey||s.signedTransfer.revisionId!==s.revisionId||createHash('sha256').update(args[4],'utf8').digest('hex')!==args[5])throw Error('snapshot signature denied');
    if(createHash('sha256').update(s.evidenceJson,'utf8').digest('hex')!==s.signedTransfer.evidenceHash)throw Error('snapshot evidence denied');
   }
   const trace=await authorise(op),grant=await resolveGrant({principal:p,role,operation:op});
@@ -79,7 +81,7 @@ export function createTrustedExecutor({query,role,principal,authContext,adapters
   let result;
   try{
    result=await query(spec.sql,args);
-   if(!result||!Array.isArray(result.rows))throw Error('invalid executor result');
+   if(!result||!Array.isArray(result.rows)||Buffer.byteLength(JSON.stringify(result.rows))>64000000)throw Error('invalid executor result');
    if(op==='graph.bundle'){
     const b=one(result);
     if(b&&(!Array.isArray(b.pins)||b.pins.some(x=>!verifyIndividualReview(x.reviewerReceipt,{versionId:x.pin.version_id,revisionId:x.reviewerReceipt?.body?.revisionId,contentHash:x.pin.content_hash,evidenceHash:x.pin.evidence_hash,receiptId:x.pin.receipt_id,attestationHash:x.pin.attestation_hash,validUntil:x.pin.valid_until_ms},reviewerTrust,clock()))))throw Error('graph signature denied');
