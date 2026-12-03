@@ -1,0 +1,117 @@
+import {generateKeyPairSync} from 'node:crypto';
+import {verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
+import {createDurableGraphAdapter,persistentRevisionId} from './durable-graph-v1.mjs';
+import {execFileSync} from 'node:child_process';
+import {createDurableVerificationAdapter} from './durable-verification-v1.mjs';
+import {createAcquisitionEngine} from './acquisition-v1.mjs';
+import {canonicalDigest} from './verification-v1.mjs';
+if(process.env.SKE_DISPOSABLE_POSTGRES!=='1'||process.env.PGHOST!=='localhost'||process.env.PGDATABASE!=='postgres'||process.env.PGUSER!=='postgres')throw Error('disposable PostgreSQL required');
+const args=['-X','-qAt','-v','ON_ERROR_STOP=1'];
+const literal=x=>x===null?'null':typeof x==='number'||typeof x==='boolean'?String(x):"'"+String(x).replaceAll("'","''")+"'";
+const run=(sql,role='postgres',actor=null)=>execFileSync('psql',args,{input:(actor?'set session authorization '+actor+';\n':'')+'set role '+role+';\n'+sql,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,stdio:['pipe','pipe','pipe']}).trim();
+const row=(sql,role,actor)=>JSON.parse(run(sql,role,actor));
+let count=0;const check=(b,name)=>{if(!b)throw Error(name);count++;console.log('PASS '+name)};
+const denied=async(f,name)=>{let ok=false;try{await f()}catch(e){ok=true}check(ok,name)};
+const author='ske_graph_fixture_author',reviewer='ske_graph_fixture_reviewer';
+run('create role '+author+' nologin; create role '+reviewer+' nologin; grant ske_ingest,ske_review to '+author+'; grant ske_review to '+reviewer+';');
+const ids=['00000000-0000-4000-8000-000000000301','00000000-0000-4000-8000-000000000302'];
+const rightsIds=['00000000-0000-4000-8000-000000000311','00000000-0000-4000-8000-000000000312'];
+const uris=['https://example.invalid/graph-original','https://example.invalid/graph-support'];
+const proof='a'.repeat(64);
+for(let i=0;i<2;i++){
+ run('insert into knowledge.sources values('+[literal(ids[i]),literal(uris[i]),literal('Synthetic source '+i),'now()'].join(',')+'); insert into knowledge.source_rights values('+[literal(rightsIds[i]),literal(ids[i]),literal('CC0 fixture'),literal('Synthetic proof'),'true',literal('Fixture credit '+i),literal('global'),"now()+interval '1 day'"].join(',')+');','ske_ingest');
+ run("insert into knowledge.source_assessments(rights_id,reliability,licence_class,origin_group,asset_scope,terms_uri,proof_hash,acquisition_allowed,adaptation_allowed,redistribution_allowed,third_party_cleared,attribution_checked,disposition,review_until) values ("+[literal(rightsIds[i]),"'primary'","'cc0'",literal('origin-'+i),"'synthetic asset'","'https://example.invalid/terms'",literal(proof),'true','true','true','true','true',"'approved'","now()+interval '12 hours'"].join(',')+');','ske_rights');
+}
+const rights=new Map([[rightsIds[0],{synthetic:true,assetUri:uris[0],disposition:'approved',withdrawn:false,territory:'global',reliability:'primary',licenceClass:'cc0',commercial:true,acquisition:true,adaptation:true,redistribution:true,thirdPartyCleared:true,attributionChecked:true,attribution:'Fixture credit 0',proofHash:proof,validUntil:2000,reviewUntil:2000}]]);
+function stage(name){
+ const key='science:'+name+':en-AU:global:general';
+ const a=createAcquisitionEngine({rights,fixtures:new Map([[uris[0],{synthetic:true,extracted:['Fictional notes'],understanding:'Synthetic comprehension',draft:{summary:'Synthetic summary '+name,claims:[{proposition:'First assertion '+name,locator:'fixture:original-1',uncertainty:'Synthetic only'},{proposition:'Second assertion '+name,locator:'fixture:original-2',uncertainty:'Synthetic only'}]}}]]),clock:()=>1000});
+ const j=a.run(a.submit({assetUri:uris[0],conceptKey:name,dataClass:'synthetic-public',domain:'science',idempotencyKey:name,locale:'en-AU',paidBudget:0,rightsId:rightsIds[0]}).id);
+ if(j.state!=='staged')throw Error('actual acquisition failed');
+ const q=row('select row_to_json(j) from knowledge.submit_acquisition('+[literal('review-'+name),literal(key),literal(ids[0]),literal(rightsIds[0]),0].join(',')+') j;','ske_queue');
+ const leased=row('select row_to_json(j) from knowledge.claim_acquisition(1,60) j;','ske_queue');
+ if(leased.id!==q.id)throw Error('unexpected lease');
+ const stored=row('select row_to_json(j) from knowledge.complete_acquisition('+[literal(q.id),literal(leased.lease_token),literal(JSON.stringify(a.getCandidate(j.candidateKey)))+'::jsonb'].join(',')+') j;','ske_queue');
+ if(stored.state!=='staged')throw Error('durable stage failed');return stored.candidate_id;
+}
+const executor=(role,actor)=>async(sql,params)=>{
+ const command=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const s=run(command+';',role,actor);return {rows:s?s.split('\n').map(line=>({result:JSON.parse(line)})):[]};
+};
+// SQL scalar functions return raw text in psql; JSON wrap at the test bridge only.
+const bridge=(role,actor)=>async(sql,params)=>{
+ const s=sql.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+ const command='select row_to_json(q) from ('+s+') q;';
+ const out=run(command,role,actor);return {rows:out?out.split('\n').map(JSON.parse):[]};
+};
+const make=()=>createDurableVerificationAdapter({ingestQuery:bridge('ske_ingest',author),reviewQuery:bridge('ske_review',reviewer)});
+
+const adapter=make();
+const opts={decision:'approve',reason:'Independent graph fixture review',summarySupported:true,atomicClaims:true};
+async function approved(name){
+ const v=await adapter.promote(stage(name));
+ await adapter.append(v,0,rightsIds[1],'fixture:support-1');
+ await adapter.append(v,1,rightsIds[1],'fixture:support-2');
+ const a=await adapter.review(v,opts);
+ if(a.result.disposition!=='approved')throw Error('fixture review failed');
+ return {version:v,hash:a.result.content_hash,canonicalKey:'science:'+name+':en-AU:global:general'};
+}
+const a=await approved('graph-a'),b=await approved('graph-b'),c=await approved('graph-c');
+const unreviewed=await adapter.promote(stage('graph-unreviewed'));
+run('create role ske_graph_fixture_doom nologin; create role ske_graph_fixture_ai nologin; grant ske_graph to ske_graph_fixture_doom,ske_graph_fixture_ai;');
+run("insert into knowledge.domains values(gen_random_uuid(),'graph-root');",'ske_ingest');
+run("insert into knowledge.domain_links values('graph-root',null); insert into knowledge.domain_links values('science','graph-root');",'ske_graph_admin');
+await denied(()=>run("insert into knowledge.domain_links values('graph-root','graph-root');",'ske_graph_admin'),'domain self link denied');
+const until=Number(run('select floor(extract(epoch from clock_timestamp())*1000)::bigint;'))+300000;
+const grant=(app,g,actor,active=true)=>run("insert into knowledge.graph_app_grants(app,generation,principal,active,valid_until_ms) values("+[literal(app),g,literal(actor),String(active),until].join(',')+");",'ske_graph_admin');
+grant('doom',1,'ske_graph_fixture_doom');grant('shine-ai',1,'ske_graph_fixture_ai');
+await denied(()=>grant('doom',3,'ske_graph_fixture_doom'),'policy generation cannot skip');
+const pin=(app,v,actor=reviewer,expiry=until)=>run('select knowledge.pin_revision('+[literal(app),1,literal(v),expiry].join(',')+');','ske_review',actor);
+const pa=pin('doom',a.version),pb=pin('doom',b.version),pc=pin('shine-ai',c.version);
+check(pin('doom',a.version)===pa,'persistent pin exact replay idempotent');
+await denied(()=>pin('doom',a.version,reviewer,until-1),'changed pin replay denied');
+await denied(()=>pin('doom',unreviewed),'unreviewed revision cannot pin');
+await denied(()=>pin('shine-ai',a.version,author),'author cannot issue own pin');
+const edge=(from,to,type='related',reason='Reviewed editorial connection')=>run('select knowledge.review_edge('+["'doom'",1,literal(from),literal(to),literal(type),literal(reason),until].join(',')+');','ske_review',reviewer);
+const e=edge(pa,pb);check(edge(pa,pb)===e,'edge exact replay idempotent');
+await denied(()=>edge(pa,pb,'related','Changed reason'),'changed edge replay denied');
+await denied(()=>edge(pa,pc),'cross-app edge denied');
+await denied(()=>edge(pa,pb,'causes'),'causal edge denied');
+const keys=generateKeyPairSync('ed25519');
+const makeGraph=(app='doom',actor='ske_graph_fixture_doom',g=1,audit=()=>true)=>createDurableGraphAdapter({query:bridge('ske_graph',actor),app,generation:g,audit,transferIssuer:{keyId:'persistent-fixture',privateKey:keys.privateKey}});
+const base={scope:'public',synthetic:true,modelBudget:0,embeddingBudget:0,context:{locale:'en-AU',jurisdiction:'global',units:'metric',audience:'public',profile:'general'},maxContextBytes:16384,policyGeneration:1};
+const exactQ=x=>({...base,canonicalKey:x.canonicalKey,revisionId:persistentRevisionId(x.version,x.hash),contentHash:x.hash});
+const search={...base,domain:'graph-root',includeChildren:true,limit:20,cursor:null};
+const g=makeGraph();
+const hit=await g.call('get',exactQ(a));
+check(hit.state==='ok'&&hit.item.contentHash===a.hash,'actual Green exact retrieval from durable reviewed pin');
+check(verifySyntheticTransfer(hit.item,{app:'doom',generation:1,keyId:'persistent-fixture'},keys.publicKey)!==null,'signed durable transfer verifies independently');
+check((await makeGraph().call('get',exactQ(a))).state==='ok','pin survives independent executor reconnect');
+const results=await g.call('search',search);
+check(results.state==='ok'&&results.items.length===2,'hierarchical search returns only app-pinned revisions');
+check((await g.call('search',{...search,includeChildren:false})).items.length===0,'root search excludes children when not requested');
+check((await g.call('get',exactQ(c))).state==='unavailable','other app pin not exposed');
+check((await makeGraph('shine-ai','ske_graph_fixture_ai').call('get',exactQ(c))).state==='ok','separate app scoped access works');
+check((await makeGraph('doom','ske_graph_fixture_ai').call('get',exactQ(a))).state==='unavailable','wrong database principal denied');
+check((await g.call('get',{...exactQ(a),context:{...base.context,locale:'en-US'}})).state==='unavailable','context mismatch denied');
+check((await g.call('get',{...exactQ(a),contentHash:'f'.repeat(64)})).state==='unavailable','forged content hash denied');
+check((await g.call('search',{...search,limit:21})).state==='unavailable','search bound enforced');
+check((await g.call('get',{...exactQ(a),maxContextBytes:1})).state==='unavailable','byte limit enforced');
+check((await makeGraph('doom','ske_graph_fixture_doom',1,()=>false).call('get',exactQ(a))).state==='unavailable','audit failure denies retrieval');
+const traversal={...exactQ(a),depth:2,limit:20};
+const graph=await g.call('traverse',traversal);
+check(graph.state==='ok'&&graph.edges.length===1&&graph.edges[0].factualProof===false&&graph.edges[0].reviewReceipt.length===64,'persistent reviewed edge is non-evidentiary');
+check((await g.call('traverse',{...traversal,depth:4})).state==='unavailable','depth bound enforced');
+run("insert into knowledge.edge_withdrawals(edge_id,reason) values("+literal(e)+",'Synthetic withdrawal');",'ske_revoke');
+check((await makeGraph().call('traverse',traversal)).edges.length===0,'withdrawn relationship excluded after reconnect');
+run("insert into knowledge.concept_versions(id,concept_id,revision,locale,classification,summary,content_hash) select gen_random_uuid(),concept_id,revision+1,'en-AU','quarantined','Held correction',repeat('d',64) from knowledge.concept_versions where id="+literal(a.version)+";",'ske_ingest',author);
+check((await g.call('get',exactQ(a))).state==='unavailable','superseded revision pin denied');
+run("insert into knowledge.source_rights_withdrawals(rights_id,reason) values("+literal(rightsIds[1])+",'Synthetic withdrawal');",'ske_rights');
+check((await g.call('get',exactQ(b))).state==='unavailable','corroborating source withdrawal suppresses pin');
+grant('doom',2,'ske_graph_fixture_doom',false);
+check((await g.call('search',search)).state==='unavailable','superseded app generation denied');
+await denied(()=>run('select * from knowledge.reviewed_pins;','anon'),'anonymous pins denied');
+await denied(()=>run('select * from knowledge.reviewed_pins;','ske_queue'),'queue cannot read pins');
+await denied(()=>run('select * from knowledge.publication_snapshots;','ske_graph'),'graph cannot read publication snapshots');
+check(run("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relname in ('domain_links','graph_app_grants','reviewed_pins','reviewed_edges','edge_withdrawals') and c.relrowsecurity and c.relforcerowsecurity;")==='5','five durable graph tables forced RLS');
+console.log('SKE-TGS-002 GO 05 durable graph: '+count+' cases PASS');
