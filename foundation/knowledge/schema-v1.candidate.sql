@@ -140,6 +140,9 @@ begin
  or new.content_hash is distinct from knowledge.content_digest(new.version_id)
  or new.manifest_hash is distinct from knowledge.review_manifest_digest(new.version_id)
  or not exists(select 1 from knowledge.claims where version_id=new.version_id)
+ or (select count(*) from knowledge.claims where version_id=new.version_id)>8
+ or (select count(*) from knowledge.evidence e join knowledge.claims c on c.id=e.claim_id where c.version_id=new.version_id)>64
+ or exists(select 1 from knowledge.evidence e join knowledge.claims c on c.id=e.claim_id where c.version_id=new.version_id and not exists(select 1 from knowledge.source_assessments a where a.rights_id=e.rights_id))
  or exists(select 1 from knowledge.claims c where c.version_id=new.version_id and (c.valid_until<new.valid_until or not knowledge.claim_corroborated(c.id,new.valid_until) or not exists(select 1 from knowledge.verification_decisions q where q.claim_id=c.id and q.disposition='approved' and q.policy_revision=new.policy) or exists(select 1 from knowledge.evidence e where e.claim_id=c.id and (e.stance<>'support' or not knowledge.rights_eligible(e.rights_id,new.valid_until)))))
  or new.receipt_hash is distinct from knowledge.receipt_digest(new.id,new.version_id,new.content_hash,new.manifest_hash,new.reviewer_role,new.issuer_session,new.policy,new.valid_until)
  then raise exception 'invalid review receipt' using errcode='23514'; end if;
