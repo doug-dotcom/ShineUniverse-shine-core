@@ -193,9 +193,18 @@ function fingerprint(db){
  const tables=JSON.parse(sql(db,"select json_agg(relname order by relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r';"));
  if(!Array.isArray(tables)||tables.some(x=>!/^[a-z_][a-z0-9_]*$/.test(x)))throw Error('invalid table inventory');
  const union=tables.map(t=>"select '"+t+"' as name,encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text)::text,'[]'),'UTF8')),'hex') as digest from knowledge."+t+" r").join(' union all ');
- const data=sql(db,"select jsonb_object_agg(name,digest) from ("+union+")x;");
- const metadata=sql(db,"select jsonb_build_object('tables',(select jsonb_agg(jsonb_build_array(c.relname,c.relrowsecurity,c.relforcerowsecurity,(select jsonb_agg(x::text order by x::text) from unnest(c.relacl) x),pg_get_userbyid(c.relowner)) order by c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r'),'constraints',(select jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid)) order by c.relname,k.conname) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge'),'policies',(select jsonb_agg(to_jsonb(p) order by p.tablename,p.policyname) from pg_policies p where schemaname='knowledge'));");
- return {tables:tables.length,dataHash:sha(data),metadataHash:sha(metadata)};
+ const data=JSON.parse(sql(db,"select jsonb_object_agg(name,digest) from ("+union+")x;"));
+ // Compare semantic ACL grants including grantor, grantee and grant option, not storage order/default representation.
+ const metadata=JSON.parse(sql(db,"select jsonb_build_object('tables',(select jsonb_agg(jsonb_build_array(c.relname,c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner),(select jsonb_agg(jsonb_build_array(a.grantor::regrole::text,a.grantee::regrole::text,a.privilege_type,a.is_grantable) order by a.grantor::regrole::text,a.grantee::regrole::text,a.privilege_type,a.is_grantable) from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a)) order by c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relkind='r'),'constraints',(select jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid),k.convalidated) order by c.relname,k.conname) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge'),'policies',(select jsonb_agg((to_jsonb(p)-'roles')||jsonb_build_object('roles',(select jsonb_agg(r::text order by r::text) from unnest(p.roles) r)) order by p.tablename,p.policyname) from pg_policies p where schemaname='knowledge'),'triggers',(select jsonb_agg(jsonb_build_array(c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid)) order by c.relname,t.tgname) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and not t.tgisinternal));"));
+ return {tables:tables.length,dataHash:sha(JSON.stringify(data)),metadataHash:sha(JSON.stringify(metadata)),data,metadata};
+}
+function sameFingerprint(db,expected){
+ const actual=fingerprint(db);
+ if(actual.tables===expected.tables&&actual.dataHash===expected.dataHash&&actual.metadataHash===expected.metadataHash)return true;
+ const dataDiff=Object.keys({...expected.data,...actual.data}).filter(k=>expected.data[k]!==actual.data[k]);
+ const metaDiff=Object.keys({...expected.metadata,...actual.metadata}).filter(k=>JSON.stringify(expected.metadata[k])!==JSON.stringify(actual.metadata[k]));
+ console.log('SKE_RESTORE_PARITY_DIFFERENCE '+JSON.stringify({database:db,tableCounts:[expected.tables,actual.tables],dataDiff,metaDiff,metadata:metaDiff.map(k=>({kind:k,expected:expected.metadata[k]?.filter(x=>!actual.metadata[k]?.some(y=>JSON.stringify(y)===JSON.stringify(x))),actual:actual.metadata[k]?.filter(x=>!expected.metadata[k]?.some(y=>JSON.stringify(y)===JSON.stringify(x)))}))}));
+ return false;
 }
 function backup(label){
  if(!['stale','current'].includes(label))throw Error('archive label');
@@ -205,7 +214,7 @@ function backup(label){
  docker(['cp',container+':'+path,local]);
  const bytes=statSync(local).size;if(bytes<1||bytes>128*1024**2)throw Error('archive bound');
  const fingerprintValue=fingerprint('postgres');
- stats.backup[label]={bytes,sha256:sha(readFileSync(local)),elapsedMs:performance.now()-t,...fingerprintValue};
+ stats.backup[label]={bytes,sha256:sha(readFileSync(local)),elapsedMs:performance.now()-t,tables:fingerprintValue.tables,dataHash:fingerprintValue.dataHash,metadataHash:fingerprintValue.metadataHash};
  return {path,local,fingerprint:fingerprintValue};
 }
 function createDb(db){if(!/^ske_restore_(stale|current|interrupted)_[0-9a-f]{24}$/.test(db))throw Error('unsafe scratch DB');sql('postgres','create database '+db+' template template0;');created.push(db)}
@@ -235,14 +244,14 @@ try{
  if(!ready)throw Error('restart readiness failed');
  stats.restartMs=performance.now()-rt;
  check(sql('postgres','select pg_postmaster_start_time()::text;')!==beforeStart,'actual PostgreSQL service restarted');
- check(JSON.stringify(fingerprint('postgres'))===JSON.stringify(current.fingerprint),'all knowledge table data and schema parity after restart');
+ check(sameFingerprint('postgres',current.fingerprint),'all knowledge table data and schema parity after restart');
  check(floor.read().anchor.body.stateHash===latestAnchor.body.stateHash,'external file survives database restart');
  // Restore two independent database copies with actual pg_restore; original remains unchanged.
  for(const db of names)createDb(db);
  stats.restore.staleMs=restore(names[0],stale.path);
- check(JSON.stringify(fingerprint(names[0]))===JSON.stringify(stale.fingerprint),'stale backup restored exact knowledge tables and policies');
+ check(sameFingerprint(names[0],stale.fingerprint),'stale backup restored exact knowledge tables and policies');
  stats.restore.currentMs=restore(names[1],current.path);
- check(JSON.stringify(fingerprint(names[1]))===JSON.stringify(current.fingerprint),'current backup restored exact knowledge tables and policies');
+ check(sameFingerprint(names[1],current.fingerprint),'current backup restored exact knowledge tables and policies');
  stats.relationCount=current.fingerprint.tables;
  const truncated=join(dir,'interrupted.dump'),truncatedPath='/tmp/ske_restore_interrupted_'+suffix+'.dump';archives.push(truncatedPath);
  const bytes=readFileSync(current.local);writeFileSync(truncated,bytes.subarray(0,Math.floor(bytes.length*.65)),{mode:0o600});
