@@ -248,6 +248,8 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/full-schema-v1.bench.mjs
+      - name: Apply SKE historical actor write guards (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/restore-actor-integrity-v1.candidate.sql
       - name: SKE disposable restart, backup restoration and external rollback acceptance
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
