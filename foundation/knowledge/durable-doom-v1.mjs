@@ -1,4 +1,5 @@
 import {createHash,randomBytes,verify} from 'node:crypto';
+import {verifyIndividualReview} from './signed-review-v1.mjs';
 import {verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
 import {validCard} from './fixtures/doom-card-validator.pinned.mjs';
 // Offline-only isolated consumer. Query is trusted internal store executor, never exposed to app callers.
@@ -47,7 +48,7 @@ export function createDoomSnapshotStore({query,generation}){
  stage:s=>{const p=JSON.stringify(s);return one('select knowledge.doom_stage_snapshot($1,$2,$3,$4,$5,$6) as result',[generation,s.canonicalKey,s.revisionId,s.previousRevision,p,sha(p)])}
  });
 }
-export function createDurableDoomConsumer({store,service,generation,checkpointTrust,transferTrust,clock=Date.now,existingCards=[]}){
+export function createDurableDoomConsumer({store,service,generation,checkpointTrust,transferTrust,clock=Date.now,existingCards=[],reviewerTrust=null}){
  if(!store||!service||!int(generation)||generation<1||checkpointTrust?.publicKey?.type!=='public'||checkpointTrust.publicKey.asymmetricKeyType!=='ed25519'||transferTrust?.publicKey?.type!=='public'||transferTrust.publicKey.asymmetricKeyType!=='ed25519')throw Error('invalid consumer');
  const existing=clone(existingCards);let checkpoint=null,busy=false,lastTime=-1;
  const fail=()=>{checkpoint=null;return {state:'held',synthetic:true,publishable:false}};
@@ -61,6 +62,7 @@ export function createDurableDoomConsumer({store,service,generation,checkpointTr
  for(const r of db.snapshots){
  if(r.generation!==generation||typeof r.snapshot_json!=='string'||sha(r.snapshot_json)!==r.snapshot_hash)throw Error('snapshot digest');
  const s=JSON.parse(r.snapshot_json),p=project(s.signedTransfer,s.evidenceJson,generation,transferTrust,s.previousRevision);
+ if(reviewerTrust!==null||Object.hasOwn(s,'reviewerReceipt')){if(!p||!verifyIndividualReview(s.reviewerReceipt,p.signedTransfer,reviewerTrust,0,{historical:true}))throw Error('stored reviewer signature');p.reviewerReceipt=s.reviewerReceipt;}
  if(!p||canonical(p)!==canonical(s)||s.revisionId!==r.revision_id||s.canonicalKey!==r.canonical_key||s.previousRevision!==r.previous_revision||items.has(s.revisionId))throw Error('stored snapshot integrity');items.set(s.revisionId,s);
  }
  for(const s of items.values()){
@@ -93,6 +95,7 @@ export function createDurableDoomConsumer({store,service,generation,checkpointTr
  const r=await service.retrieve('get',q),raw=r?.item;
  if(r?.state!=='ok'||!raw||raw.revisionId!==q.revisionId||raw.contentHash!==q.contentHash||raw.canonicalKey!==q.canonicalKey)return fail();
  const s=project(raw,r.provenance,generation,transferTrust,previousRevision);if(!s||existing.some(c=>c.id===s.card.id))return fail();
+ if(reviewerTrust!==null||Object.hasOwn(r,'reviewerReceipt')){if(!verifyIndividualReview(r.reviewerReceipt,raw,reviewerTrust,now()))return fail();s.reviewerReceipt=r.reviewerReceipt;}
  if((await syncInner()).state!=='synced')return fail();
  const state=await read(),t=now();if(!fresh(state,t)||state.revoked.has(s.revisionId)||raw.validUntil<=t)return fail();
  const old=state.items.get(s.revisionId);
@@ -102,7 +105,7 @@ export function createDurableDoomConsumer({store,service,generation,checkpointTr
  const result=await store.stage(s);if(!['staged','duplicate'].includes(result))return fail();
  return {state:result,synthetic:true,publishable:false};
  }),
- async preview(){try{if(busy)return [];const s=await read(),t=now();if(!fresh(s,t))return [];return clone([...s.heads.values()].filter(x=>!s.revoked.has(x.revisionId)&&x.signedTransfer.validUntil>t).map(x=>x.card))}catch{checkpoint=null;return []}},
+ async preview(){try{if(busy)return [];const s=await read(),t=now();if(!fresh(s,t))return [];return clone([...s.heads.values()].filter(x=>!s.revoked.has(x.revisionId)&&x.signedTransfer.validUntil>t&&(reviewerTrust===null&&!Object.hasOwn(x,'reviewerReceipt')||verifyIndividualReview(x.reviewerReceipt,x.signedTransfer,reviewerTrust,t))).map(x=>x.card))}catch{checkpoint=null;return []}},
  standalone:()=>clone(existing)
  });
 }
