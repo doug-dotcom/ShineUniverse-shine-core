@@ -212,6 +212,12 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/scalability-v1.bench.mjs
+      - name: Apply SKE controlled correction candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/correction-intake-v1.candidate.sql
+      - name: SKE native controlled correction and replacement acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/correction-intake-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
