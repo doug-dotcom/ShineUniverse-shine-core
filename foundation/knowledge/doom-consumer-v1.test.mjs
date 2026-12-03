@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {sealSyntheticTransfer} from './transfer-integrity-v1.mjs';
+import {sealSyntheticTransfer,verifySyntheticTransfer} from './transfer-integrity-v1.mjs';
 import {validCard,validateDeck} from './fixtures/doom-card-validator.pinned.mjs';
 import {createDoomConsumer} from './doom-consumer-v1.mjs';
 import {createKnowledgeGraph} from './graph-retrieval-v1.mjs';
@@ -126,6 +126,13 @@ test('SKE-TGS-002 GO 01 adversarial signed first-import acceptance',()=>{
  const wrong=S();expect(wrong.makeUntrustedConsumer({keyId:'ske-fixture-1',publicKey:generateKeyPairSync('ed25519').publicKey}).importOne(wrong.get).state==='held','wrong trust anchor');count++;
  const wrongType=S();expect(wrongType.makeUntrustedConsumer({keyId:'ske-fixture-1',publicKey:generateKeyPairSync('x25519').publicKey}).importOne(wrongType.get).state==='held','wrong key type');count++;
  const keySwap=S();keySwap.mutate(r=>{const {integrity,...body}=r.item;return {...r,item:{...body,integrity:{...integrity,publicKey:'attacker-key'}}}});expect(keySwap.c.importOne(keySwap.get).state==='held','response cannot choose key');count++;
- expect(count===23,'case count');
- console.log('SKE-TGS-002 GO 01 adversarial transfer: '+count+'/23 PASS');
+ // Even a valid signature from a trusted fixture key cannot excuse a wrong canonical content digest.
+ const keys=generateKeyPairSync('ed25519'), scope={app:'doom',generation:1,keyId:'fixture-hash-check'};
+ const payload={canonicalKey:'science:fixture:en-AU:global:general',revisionId:'a'.repeat(64),contentHash:'b'.repeat(64),evidenceHash:'c'.repeat(64),summary:'Unbound content',claims:[{proposition:'Synthetic assertion',locator:'fixture:1',uncertainty:'Fixture only',sourceUri:'https://example.invalid/source',rightsId:'rights-a',proofHash:'d'.repeat(64)}],attribution:'Synthetic credit',validUntil:101000,synthetic:true,publishable:false};
+ const signature=sign(null,Buffer.from(JSON.stringify({contract:'ske-synthetic-transfer-v1',...scope,payload}),'utf8'),keys.privateKey).toString('hex');
+ const forged={...payload,integrity:{contract:'ske-synthetic-transfer-v1',...scope,signature}};
+ expect(verifySyntheticTransfer(forged,scope,keys.publicKey)===null,'trusted signature cannot override canonical digest');count++;
+ let issuerRejected=false;try{sealSyntheticTransfer(payload,scope,keys.privateKey)}catch{issuerRejected=true}expect(issuerRejected,'issuer refuses mismatched canonical digest');count++;
+ expect(count===25,'case count');
+ console.log('SKE-TGS-002 GO 01 adversarial transfer: '+count+'/25 PASS');
 });
