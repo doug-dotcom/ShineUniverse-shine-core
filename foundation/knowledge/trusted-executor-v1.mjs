@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {createFoundationGateway} from '../gateway/gateway-core-v1.mjs';
+import {verifyRecoveryAnchor} from './durable-recovery-v1.mjs';
 import {verifyIndividualReview} from './signed-review-v1.mjs';
 // Trusted server configuration only. Caller cannot supply a connection, role or SQL route.
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -31,6 +32,10 @@ const list=[
  ['ske_graph','revocation.ack','select knowledge.ack_revocations($1,$2,$3) as result',3],
  ['ske_graph','revocation.page-v2','select knowledge.revocation_page_v2($1,$2,$3,$4,$5) as result',5],
  ['ske_graph','revocation.compact','select knowledge.compact_revocations($1,$2,$3) as result',3],
+ ['ske_graph','nonce.archive','select knowledge.archive_nonces($1,$2,$3) as result',3],
+ ['ske_graph','recovery.load','select knowledge.recovery_anchor_load($1,$2) as result',2],
+ ['ske_graph','recovery.commit','select knowledge.recovery_anchor_commit($1,$2,$3::jsonb) as result',3],
+ ['ske_doom_store','snapshot.compact','select knowledge.compact_doom_history($1,$2) as result',2],
  ['ske_doom_store','snapshot.load','select knowledge.doom_store_load($1) as result',1],
  ['ske_doom_store','snapshot.page','select knowledge.doom_commit_page($1,$2,$3::jsonb) as result',3],
  ['ske_doom_store','snapshot.ack','select knowledge.doom_commit_ack($1,$2::uuid,$3::jsonb) as result',3],
@@ -42,7 +47,7 @@ const admitSql='select knowledge.admit_executor($1::uuid,$2::uuid,$3,$4,$5::uuid
 const finishSql='select knowledge.finish_executor($1::uuid,$2,$3) as result';
 const one=r=>r?.rows?.length===1?r.rows[0].result:null;
 function expectedReview(b){return {revisionId:b.revisionId,contentHash:b.contentHash,evidenceHash:b.evidenceHash,validUntil:b.validUntil}}
-export function createTrustedExecutor({query,role,principal,authContext,adapters,resolveGrant,reviewerTrust,transferTrust,clock=Date.now}){
+export function createTrustedExecutor({query,role,principal,authContext,adapters,resolveGrant,reviewerTrust,transferTrust,recoveryTrust=null,clock=Date.now}){
  if(typeof query!=='function'||typeof resolveGrant!=='function'||!principal||!uuid(principal.shineId)||!uuid(principal.sessionId)||!uuid(principal.credentialId)||typeof principal.appId!=='string'||typeof principal.dbPrincipal!=='string'||!executorContracts.some(x=>x.role===role))throw Error('invalid executor configuration');
  const p=Object.freeze({...principal});
  const identity=async()=>{
@@ -70,6 +75,7 @@ export function createTrustedExecutor({query,role,principal,authContext,adapters
   if(op==='acquisition.submit'&&args[4]!==0||op==='correction.submit'&&args[2]!==0)throw Error('zero budget required');
   if(role==='ske_graph'&&(args[0]!==p.app||args[1]!==p.generation)||role==='ske_doom_store'&&args[0]!==p.generation||op==='pin.issue'&&(args[0]!==p.app||args[1]!==p.generation)||op==='correction.request'&&args[4]!==p.queuePrincipal)throw Error('executor scope denied');
   if(op==='key.issue'&&(!finite(args[2])||args[2]<1||!hex(args[3])||!finite(args[4])||!finite(args[5])||args[5]<=args[4]))throw Error('invalid key contract');
+  if(op==='recovery.commit'&&!verifyRecoveryAnchor(JSON.parse(args[2]),{generation:p.generation,principal:p.dbPrincipal,trust:recoveryTrust}))throw Error('recovery signature denied');
   if(op==='review.seal'){const e=JSON.parse(args[2]);if(e?.body?.versionId!==args[0]||e?.body?.keyId!==args[1]||e?.body?.reviewer!==p.dbPrincipal||!reviewOk(e))throw Error('review signature denied')}
   if(op==='snapshot.stage'){
    const s=JSON.parse(args[4]);
