@@ -38,6 +38,8 @@ jobs:
         run: node --test foundation/knowledge/doom-consumer-v1.test.mjs
       - name: SKE offline dashboard evidence acceptance
         run: node --test foundation/knowledge/dashboard-v1.test.mjs
+      - name: SKE offline Dashboard v2 reconciliation
+        run: node --test foundation/knowledge/dashboard-v2.test.mjs
       - run: node --test foundation/operations/audit-revocation-report-v1.test.mjs
       - run: node foundation/integration-kit/verify-object-registry-v1.mjs
       - run: node --test foundation/integration-kit/verify-app-ownership-boundaries-v1.test.mjs
@@ -204,6 +206,10 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/durable-doom-v1.test.mjs
+      - name: SKE bounded disposable scalability benchmark
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/scalability-v1.bench.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
