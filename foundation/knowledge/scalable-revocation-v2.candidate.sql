@@ -56,7 +56,7 @@ create trigger hot_delete_gate before delete on knowledge.revocation_deliveries 
 create function knowledge.compact_revocations(p_app text,p_generation int,p_limit int) returns int language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare x knowledge.revocation_deliveries;n int:=0;a bigint;
 begin
- if current_user<>'ske_graph' or not knowledge.revocation_scope(p_app,p_generation) or p_limit is null or p_limit<1 or p_limit>100 then return null;end if;
+ if current_setting('transaction_isolation')<>'read committed' or current_user<>'ske_graph' or not knowledge.revocation_scope(p_app,p_generation) or p_limit is null or p_limit<1 or p_limit>100 then return null;end if;
  perform pg_advisory_xact_lock(74004::bigint);
  select acknowledged into a from knowledge.revocation_streams where app=p_app and generation=p_generation;
  for x in select * from knowledge.revocation_deliveries where app=p_app and generation=p_generation and sequence<=a order by sequence limit p_limit loop
@@ -67,7 +67,7 @@ end $$;
 create or replace function knowledge.register_revocation_exposure(p_app text,p_generation int,p_kind text,p_external text) returns boolean language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare sid uuid; expiry bigint;
 begin
- if current_user<>'ske_graph' or p_kind not in ('revision','edge') or p_external is null or p_external !~ '^[0-9a-f]{64}$' then return false;end if;
+ if current_setting('transaction_isolation')<>'read committed' or current_user<>'ske_graph' or p_kind not in ('revision','edge') or p_external is null or p_external !~ '^[0-9a-f]{64}$' then return false;end if;
  perform pg_advisory_xact_lock(74004::bigint);
  if not knowledge.graph_app_allowed(p_app,p_generation) then return false;end if;
  if p_kind='revision' then
@@ -91,7 +91,7 @@ $$;
 create or replace function knowledge.refresh_revocations(p_app text,p_generation int) returns bigint language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare x knowledge.revocation_exposures;s knowledge.revocation_scan_state;n bigint;epoch bigint;scoped boolean;scanned int:=0;t bigint;
 begin
- if current_user<>'ske_graph' or not knowledge.revocation_scope(p_app,p_generation) then return null;end if;
+ if current_setting('transaction_isolation')<>'read committed' or current_user<>'ske_graph' or not knowledge.revocation_scope(p_app,p_generation) then return null;end if;
  perform pg_advisory_xact_lock(74004::bigint);
  insert into knowledge.revocation_streams(app,generation) values(p_app,p_generation) on conflict do nothing;
  insert into knowledge.revocation_scan_state(app,generation) values(p_app,p_generation) on conflict do nothing;
