@@ -164,6 +164,10 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.candidate.sql
       - name: Run SKE synthetic schema acceptance
         run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.test.sql
+      - name: SKE native PostgreSQL and JavaScript canonical parity
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/sql-js-parity-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
