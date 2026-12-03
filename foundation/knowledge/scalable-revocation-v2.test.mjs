@@ -167,6 +167,7 @@ async function page(after=0,limit=20,cursor=null,f=feed){
 }
 const initial=await page();
 check(initial.page.head===0&&!initial.page.pending&&initial.page.checkpointUntil!==null,'initial complete checkpoint');
+check(run("begin isolation level repeatable read; select knowledge.revocation_page_v2('doom',10,0,20,null) is null; rollback;",'ske_graph',actor)==='t','repeatable-read snapshot cannot certify fresh checkpoint');
 const pins=[pa,pb],concepts=[a,b];
 for(const name of ['scale-c','scale-d']){
  const x=await approved(name);await seal.seal(x.version,'scale-reviewer-1',keys.privateKey);
@@ -215,6 +216,8 @@ check((await feed.page({after:firstPage.page.through,limit:5,nonce:n,cursor:{...
 timeOffset=31000;check((await feed.page({after:firstPage.page.through,limit:5,nonce:n,cursor:c})).state==='unavailable','expired cursor denied');timeOffset=0;
 check(verifyScalablePage({body:{...firstPage,nonce:n},signature:'0'.repeat(128)},{app:'doom',generation:10,after:0,limit:5,nonce:n,trust:cursorTrust})===null,'forged page denied');
 check((await feed.page({after:9999,limit:5,nonce:n})).state==='unavailable','undelivered future sequence denied');
+const foreignFeed=createScalableRevocationFeed({query:graphExec,app:'shine-ai',generation:10,issuer:{keyId:cursorTrust.keyId,privateKey:feedKeys.privateKey},cursorTrust});
+check((await foreignFeed.page({after:firstPage.page.through,limit:5,nonce:n,cursor:c})).state==='unavailable','cross-app cursor rejected');
 const secondPage=await page(firstPage.page.through,5,c,makeFeed());
 check(secondPage.page.head===firstPage.page.head&&secondPage.page.currentHead>secondPage.page.head,'frozen cursor range survives new fanout');
 const duplicate=await page(firstPage.page.through,5,c);
