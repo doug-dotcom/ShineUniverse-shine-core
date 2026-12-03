@@ -248,6 +248,12 @@ jobs:
         env:
           SKE_DISPOSABLE_POSTGRES: '1'
         run: node foundation/knowledge/full-schema-v1.bench.mjs
+      - name: SKE disposable restart, backup restoration and external rollback acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+          SKE_DISPOSABLE_RESTORE: '1'
+          SKE_RESTORE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: node foundation/knowledge/disposable-restore-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
