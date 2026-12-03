@@ -18,7 +18,7 @@ create table knowledge.acquisition_jobs(
  paid_cost numeric not null default 0 check(paid_cost=0),
  created_at timestamptz not null default clock_timestamp(),
  unique(principal,idempotency_key), foreign key(source_id,rights_id) references knowledge.source_rights(source_id,id),
- check((state='leased')=(lease_token is not null and lease_until is not null and worker_session is not null)),
+ check((state='leased' and lease_token is not null and lease_until is not null and worker_session is not null) or (state<>'leased' and lease_token is null and lease_until is null and worker_session is null)),
  check((state in ('staged','duplicate'))=(candidate_id is not null)),
  check(state not in ('queued','retry') or attempts<3)
 );
@@ -71,6 +71,7 @@ $$;
 -- State transition trigger protects even direct table writes by the held queue role.
 create function knowledge.guard_queue() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 begin
+ perform pg_advisory_xact_lock(74004::bigint);
  if current_user<>'ske_queue' or new.principal<>session_user or new.paid_cost<>0 then raise exception 'queue role/budget' using errcode='23514'; end if;
  if tg_op='INSERT' then
   if new.attempts<>0 or new.state not in ('queued','quarantined') or new.payload_hash<>knowledge.queue_hash(new.canonical_key,new.source_id,new.rights_id) or (new.state='queued' and not knowledge.queue_admitted(new.source_id,new.rights_id)) then raise exception 'invalid queue admission' using errcode='23514'; end if;
@@ -85,6 +86,22 @@ begin
  return new;
 end $$;
 create trigger acquisition_job_guard before insert or update on knowledge.acquisition_jobs for each row execute function knowledge.guard_queue();
+create function knowledge.guard_candidate_insert() returns trigger language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
+declare expected text;
+begin
+ perform pg_advisory_xact_lock(74004::bigint);
+ if current_user<>'ske_queue' or not knowledge.queue_admitted(new.source_id,new.rights_id)
+ or not exists(select 1 from knowledge.acquisition_jobs j where j.canonical_key=new.canonical_key and j.source_id=new.source_id and j.rights_id=new.rights_id and j.state='leased' and j.lease_until>clock_timestamp() and j.worker_session=session_user)
+ or new.payload->>'canonicalKey' is distinct from new.canonical_key
+ or new.payload->>'domain' is distinct from split_part(new.canonical_key,':',1)
+ or new.payload->>'locale' is distinct from 'en-AU' or new.payload->>'jurisdiction' is distinct from 'global' or new.payload->>'context' is distinct from 'general'
+ or new.payload->'synthetic' is distinct from 'true'::jsonb or new.payload->'verified' is distinct from 'false'::jsonb or new.payload->'publishable' is distinct from 'false'::jsonb or new.payload->>'state' is distinct from 'proposed'
+ then raise exception 'candidate admission' using errcode='23514'; end if;
+ expected:=encode(sha256(convert_to(knowledge.canonical_candidate_json(new.canonical_key,new.payload->>'domain','en-AU','global','general',new.payload->>'summary',new.payload->'claims',new.payload->>'attribution'),'UTF8')),'hex');
+ if new.content_hash is distinct from expected then raise exception 'candidate content integrity' using errcode='23514'; end if;
+ return new;
+end $$;
+create trigger acquisition_candidate_guard before insert on knowledge.acquisition_candidates for each row execute function knowledge.guard_candidate_insert();
 create function knowledge.submit_acquisition(p_idempotency text,p_key text,p_source uuid,p_rights uuid,p_budget numeric default 0) returns knowledge.acquisition_jobs language plpgsql security invoker set search_path=pg_catalog,knowledge as $$
 declare j knowledge.acquisition_jobs; h text;
 begin
@@ -152,7 +169,7 @@ begin
  return j;
 end $$;
 revoke all on knowledge.acquisition_jobs,knowledge.acquisition_candidates from public,anon,authenticated,service_role,ske_read,ske_ingest,ske_review,ske_publish,ske_revoke,ske_rights;
-revoke all on function knowledge.queue_hash(text,uuid,uuid),knowledge.queue_admitted(uuid,uuid),knowledge.guard_queue(),knowledge.submit_acquisition(text,text,uuid,uuid,numeric),knowledge.recover_acquisition(int),knowledge.claim_acquisition(int,int),knowledge.fail_acquisition(uuid,uuid,boolean),knowledge.complete_acquisition(uuid,uuid,jsonb) from public,anon,authenticated,service_role,ske_read,ske_ingest,ske_review,ske_publish,ske_revoke,ske_rights;
-grant execute on function knowledge.queue_hash(text,uuid,uuid),knowledge.queue_admitted(uuid,uuid),knowledge.guard_queue(),knowledge.submit_acquisition(text,text,uuid,uuid,numeric),knowledge.recover_acquisition(int),knowledge.claim_acquisition(int,int),knowledge.fail_acquisition(uuid,uuid,boolean),knowledge.complete_acquisition(uuid,uuid,jsonb) to ske_queue;
+revoke all on function knowledge.queue_hash(text,uuid,uuid),knowledge.queue_admitted(uuid,uuid),knowledge.guard_queue(),knowledge.guard_candidate_insert(),knowledge.submit_acquisition(text,text,uuid,uuid,numeric),knowledge.recover_acquisition(int),knowledge.claim_acquisition(int,int),knowledge.fail_acquisition(uuid,uuid,boolean),knowledge.complete_acquisition(uuid,uuid,jsonb) from public,anon,authenticated,service_role,ske_read,ske_ingest,ske_review,ske_publish,ske_revoke,ske_rights;
+grant execute on function knowledge.queue_hash(text,uuid,uuid),knowledge.queue_admitted(uuid,uuid),knowledge.guard_queue(),knowledge.guard_candidate_insert(),knowledge.submit_acquisition(text,text,uuid,uuid,numeric),knowledge.recover_acquisition(int),knowledge.claim_acquisition(int,int),knowledge.fail_acquisition(uuid,uuid,boolean),knowledge.complete_acquisition(uuid,uuid,jsonb) to ske_queue;
 reset role;
 commit;
