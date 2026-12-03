@@ -26,6 +26,26 @@ jobs:
         with:
           node-version: '22'
       - run: node --test foundation/packages/veteran-care-server-read-v1/build-v1.test.mjs
+      - name: SKE offline acquisition acceptance
+        run: node --test foundation/knowledge/acquisition-v1.test.mjs
+      - name: SKE offline integrated verification acceptance
+        run: node --test foundation/knowledge/verification-v1.test.mjs
+      - name: SKE offline Green integration acceptance
+        run: node --test foundation/knowledge/green-reuse-v1.test.mjs
+      - name: SKE offline graph and retrieval acceptance
+        run: node --test foundation/knowledge/graph-retrieval-v1.test.mjs
+      - name: SKE offline Doom consumer acceptance
+        run: node --test foundation/knowledge/doom-consumer-v1.test.mjs
+      - name: SKE offline dashboard evidence acceptance
+        run: node --test foundation/knowledge/dashboard-v1.test.mjs
+      - name: SKE offline Dashboard v2 reconciliation
+        run: node --test foundation/knowledge/dashboard-v2.test.mjs
+      - name: SKE final Dashboard v3 acceptance
+        run: node --test foundation/knowledge/dashboard-v3.test.mjs
+      - name: SKE full-schema capacity evidence acceptance
+        run: node --test foundation/knowledge/capacity-evidence-v1.test.mjs
+      - name: SKE offline staging prerequisite contract acceptance
+        run: node --test foundation/knowledge/staging-readiness-v1.contract.test.mjs
       - run: node --test foundation/operations/audit-revocation-report-v1.test.mjs
       - run: node foundation/integration-kit/verify-object-registry-v1.mjs
       - run: node --test foundation/integration-kit/verify-app-ownership-boundaries-v1.test.mjs
@@ -148,6 +168,96 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/grant-rnd-client-deny-v1.sql
       - name: Run grant/R&D explicit client deny tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/grant-rnd-client-deny-v1.test.sql
+      - name: Apply SKE isolated schema candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.candidate.sql
+      - name: Run SKE synthetic schema acceptance
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/schema-v1.test.sql
+      - name: SKE native PostgreSQL and JavaScript canonical parity
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/sql-js-parity-v1.test.mjs
+      - name: Apply SKE durable acquisition candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-acquisition-v1.candidate.sql
+      - name: SKE native durable acquisition and competing worker acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-acquisition-v1.test.mjs
+      - name: Apply SKE durable verification candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-verification-v1.candidate.sql
+      - name: SKE native persistent revision and verification acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-verification-v1.test.mjs
+      - name: Apply SKE durable graph candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-graph-v1.candidate.sql
+      - name: SKE native durable graph and Green pin acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-graph-v1.test.mjs
+      - name: Apply SKE durable revocation candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-revocation-v1.candidate.sql
+      - name: SKE native durable revocation and signed checkpoint acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-revocation-v1.test.mjs
+      - name: Apply SKE offline gateway nonce candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/ske-gateway-v1.candidate.sql
+      - name: SKE native authenticated Foundation gateway acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/ske-gateway-v1.test.mjs
+      - name: Apply SKE isolated Doom snapshot candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-doom-v1.candidate.sql
+      - name: SKE native durable Doom snapshot and checkpoint acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-doom-v1.test.mjs
+      - name: SKE bounded disposable scalability benchmark
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/scalability-v1.bench.mjs
+      - name: Apply SKE controlled correction candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/correction-intake-v1.candidate.sql
+      - name: SKE native controlled correction and replacement acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/correction-intake-v1.test.mjs
+      - name: Apply SKE individual reviewer candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/signed-review-v1.candidate.sql
+      - name: SKE native individual reviewer and key lifecycle acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/signed-review-v1.test.mjs
+      - name: Apply SKE constrained executor candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/trusted-executor-v1.candidate.sql
+      - name: SKE native constrained executor and durable admission acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/trusted-executor-v1.test.mjs
+      - name: Apply SKE scalable revocation candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/scalable-revocation-v2.candidate.sql
+      - name: SKE native scalable revocation and archive acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/scalable-revocation-v2.test.mjs
+      - name: Apply SKE durable recovery candidate (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/durable-recovery-v1.candidate.sql
+      - name: SKE native nonce retention and anchored recovery acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/durable-recovery-v1.test.mjs
+      - name: SKE actual logged full-schema capacity benchmark
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/full-schema-v1.bench.mjs
+      - name: Apply SKE historical actor write guards (disposable PostgreSQL only)
+        run: psql -v ON_ERROR_STOP=1 -f foundation/knowledge/restore-actor-integrity-v1.candidate.sql
+      - name: SKE disposable restart, backup restoration and external rollback acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+          SKE_DISPOSABLE_RESTORE: '1'
+          SKE_RESTORE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: node foundation/knowledge/disposable-restore-v1.test.mjs
       - name: Run persistence acceptance tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/persistence-v1.test.sql
       - name: Run runtime acceptance tests
@@ -766,6 +876,14 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/defence-attestation-authority-sync-heartbeat-integration-v1.sql
       - name: Run Shine Defence authority sync heartbeat full-estate tests
         run: psql -v ON_ERROR_STOP=1 -f foundation/postgres/defence-attestation-authority-sync-heartbeat-integration-v1.test.sql
+      - name: SKE native Foundation staging prerequisites and integration acceptance
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/staging-readiness-v1.test.mjs
+      - name: SKE native Doomosity commercial review prerequisites
+        env:
+          SKE_DISPOSABLE_POSTGRES: '1'
+        run: node foundation/knowledge/doom-commercial-v1.test.mjs
 
   audit-revocation-operations:
     runs-on: ubuntu-latest
