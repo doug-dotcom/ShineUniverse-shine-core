@@ -29,6 +29,8 @@ const list=[
  ['ske_graph','revocation.expose','select knowledge.register_revocation_exposure($1,$2,$3,$4) as result',4],
  ['ske_graph','revocation.page','select knowledge.revocation_page($1,$2,$3,$4) as result',4],
  ['ske_graph','revocation.ack','select knowledge.ack_revocations($1,$2,$3) as result',3],
+ ['ske_graph','revocation.page-v2','select knowledge.revocation_page_v2($1,$2,$3,$4,$5) as result',5],
+ ['ske_graph','revocation.compact','select knowledge.compact_revocations($1,$2,$3) as result',3],
  ['ske_doom_store','snapshot.load','select knowledge.doom_store_load($1) as result',1],
  ['ske_doom_store','snapshot.page','select knowledge.doom_commit_page($1,$2,$3::jsonb) as result',3],
  ['ske_doom_store','snapshot.ack','select knowledge.doom_commit_ack($1,$2::uuid,$3::jsonb) as result',3],
