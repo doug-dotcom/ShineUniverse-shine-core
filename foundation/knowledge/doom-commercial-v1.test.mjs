@@ -277,5 +277,18 @@ check((await preview()).state==='held','current source withdrawal immediately de
 check((await core.sync()).state==='synced'&&(await core.preview()).length===0,'actual signed revocation suppresses anchored snapshot');
 check(commercial.standalone()[0].id==='standalone-fixture','standalone survives commercial hold');
 check(run("select count(*) from knowledge.publication_snapshots where version_id="+literal(a.version)+";")==='0','no publication created');
-}finally{rmSync(temp,{recursive:true,force:true})}
+if(count!==34)throw Error('GO09 case count changed');
 console.log('SKE-TGS-003 GO 09 commercial: '+count+' cases PASS');
+// GO10 final cross-boundary checks using the same real signed commercial fixture.
+count=0;
+const retained=await durableStore.load(),manifestBefore=recoveryManifest(retained,15,actor);
+check(retained.snapshots.length===1&&JSON.parse(retained.snapshots[0].snapshot_json).revisionId===snap.revisionId,'GO10 immutable withdrawn snapshot retained');
+check(floor.read().anchor.body.through>=1&&floor.read().anchor.body.manifest.snapshots.length===1,'GO10 external recovery commitment records withdrawal and snapshot');
+const moved=(await call(makeExec('ske_doom_store'),'snapshot.compact',[15,100])).rows[0].result;
+check(moved>0&&JSON.stringify(recoveryManifest(await durableStore.load(),15,actor))===JSON.stringify(manifestBefore),'GO10 archive preserves externally anchored history');
+const recovered=wrapped(durableStore,scopedService,fenced);
+check((await recovered.sync()).state==='synced'&&(await recovered.preview()).length===0,'GO10 fresh consumer replays archived history without resurrecting withdrawn knowledge');
+check((await readRights(rightsIds)).some(r=>r.eligible===false),'GO10 independent commercial rights authority reflects withdrawal');
+check(recovered.standalone()[0].id==='standalone-fixture'&&run("select count(*) from knowledge.publication_snapshots where version_id="+literal(a.version)+";")==='0','GO10 standalone recovery remains separate from publication');
+}finally{rmSync(temp,{recursive:true,force:true})}
+console.log('SKE-TGS-003 GO 10 lifecycle: '+count+' cases PASS');
