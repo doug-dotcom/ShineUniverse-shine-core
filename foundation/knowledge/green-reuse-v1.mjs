@@ -1,5 +1,6 @@
+import {sealSyntheticTransfer} from './transfer-integrity-v1.mjs';
 // Offline SKE adapter candidate only. No external Green call or publication authority.
-export function createGreenKnowledgeAdapter({verification,policies,pins,clock}){
+export function createGreenKnowledgeAdapter({verification,policies,pins,clock,transferIssuer=null}){
  const metrics={hits:0,misses:0,denials:0,suggestions:0,modelCalls:0,embeddingCalls:0,paidCost:0};
  const exact=(x,ks)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===ks.split(",").sort().join(",");
  const hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
@@ -35,9 +36,11 @@ export function createGreenKnowledgeAdapter({verification,policies,pins,clock}){
   const a=read(app,pin,t);if(!a)return miss();
   const v=a.revision,r=a.receipt;
   const payload={canonicalKey:v.candidate.canonicalKey,revisionId:v.id,contentHash:v.contentHash,evidenceHash:r.evidenceHash,summary:v.candidate.summary,claims:v.candidate.claims,attribution:v.candidate.attribution,validUntil:a.validUntil,synthetic:true,publishable:false};
-  const size=bytes(JSON.stringify(payload));if(size>q.maxContextBytes)return miss();
+  let delivered=payload;
+  if(transferIssuer!==null){try{delivered=sealSyntheticTransfer(payload,{app,generation:q.policyGeneration,keyId:transferIssuer.keyId},transferIssuer.privateKey);}catch{return miss();}}
+  const size=bytes(JSON.stringify(delivered));if(size>q.maxContextBytes)return miss();
   metrics.hits++;
-  return {state:"synthetic-hit",payload:clone(payload),contextBytes:size,providerCalls:0,publishable:false};
+  return {state:"synthetic-hit",payload:clone(delivered),contextBytes:size,providerCalls:0,publishable:false};
  }
  function suggestions(app,q){
   if(!envelope(app,q,"suggest"))return deny();
