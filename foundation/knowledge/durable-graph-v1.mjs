@@ -9,7 +9,7 @@ const exact=(x,fields)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x
 const context={locale:'en-AU',jurisdiction:'global',units:'metric',audience:'public',profile:'general'};
 const no=()=>({state:'unavailable',synthetic:true,publishable:false});
 export const persistentRevisionId=(id,hash)=>canonicalDigest(JSON.stringify(['ske-db-revision-v1',id,hash]));
-export function createDurableGraphAdapter({query,app,generation,audit,transferIssuer=null}){
+export function createDurableGraphAdapter({query,app,generation,audit,transferIssuer=null,includeProvenance=false}){
  if(typeof query!=='function'||typeof audit!=='function'||!['doom','shine-ai'].includes(app)||!Number.isSafeInteger(generation)||generation<1)throw Error('invalid graph executor');
  async function call(op,q){
   try{
@@ -50,6 +50,12 @@ export function createDurableGraphAdapter({query,app,generation,audit,transferIs
    const sessions=new Map([['scoped-db-executor',{app,synthetic:true,active:true,policyGeneration:generation,validUntil:b.nowMs+1,capabilities:['get','search','traverse']}]]);
    const graph=createKnowledgeGraph({green,policies,sessions,nodes,domains:b.domains,edges,edgeReviews,clock:()=>b.nowMs,audit});
    const out=graph.call('scoped-db-executor',op,q);
+   if(includeProvenance&&op==='get'&&out.state==='ok'){
+    const row=b.pins.find(x=>persistentRevisionId(x.pin.version_id,x.pin.content_hash)===out.item.revisionId);
+    if(!row||canonicalDigest(row.evidenceJson)!==out.item.evidenceHash)return no();
+    const result={...out,provenance:row.evidenceJson};
+    return Buffer.byteLength(JSON.stringify(result),'utf8')<=q.maxContextBytes?result:no();
+   }
    // Materialisation is request-scoped. Never expose ephemeral graph cursor/feed as durable.
    if(op==='search'&&out.state==='ok')return {...out,cursor:null};
    return out;
