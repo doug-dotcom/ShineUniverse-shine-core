@@ -156,3 +156,29 @@ check((await store().load()).snapshots.length===2,'withdrawal preserves immutabl
 check(after.standalone()[0].id==='standalone-fixture','standalone content preserved');
 check(run("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='knowledge' and c.relname in ('doom_sync_pages','doom_sync_acks','doom_snapshots') and c.relrowsecurity and c.relforcerowsecurity;")==='3','three consumer tables forced RLS');
 console.log('SKE-TGS-002 GO 08 durable Doom: '+count+' cases PASS');
+
+// GO 10 final integrated lifecycle: actual GO 03–08 fixture, no replacement of original 30 cases.
+count=0;
+const beforeFinal=await store().load();
+let arrivals=0,release;
+const rendezvous=new Promise(resolve=>{release=resolve});
+const competingTransport={...transport,page:async q=>{
+ const r=await transport.page(q);
+ if(++arrivals===2)release();
+ await rendezvous;return r;
+}};
+const worker1=makeConsumer(competingTransport),worker2=makeConsumer(competingTransport);
+const outcomes=await Promise.all([worker1.sync(),worker2.sync()]);
+check(outcomes.filter(x=>x.state==='synced').length===1&&outcomes.filter(x=>x.state==='held').length===1,'GO 10 competing consumer checkpoint commit fenced');
+check((await store().load()).pages.length===beforeFinal.pages.length+1,'GO 10 single durable page appended under contention');
+const recovered=makeConsumer();
+check((await recovered.sync()).state==='synced'&&(await recovered.preview()).length===0,'GO 10 fresh consumer recovers withdrawn state after contention');
+const corruptPage=makeConsumer(transport,{...store(),load:async()=>{const db=await store().load();db.pages[0].envelope.signature='0'.repeat(128);return db}});
+check((await corruptPage.sync()).state==='held'&&(await corruptPage.preview()).length===0,'GO 10 persisted revocation signature tamper held');
+flags={veto:true};
+const vetoed=makeConsumer();
+check((await vetoed.sync()).state==='held'&&(await vetoed.preview()).length===0,'GO 10 actual gateway Defence veto holds consumer recovery');
+flags={};
+const finalState=await store().load();
+check(finalState.snapshots.length===2&&finalState.snapshots.every(x=>JSON.parse(x.snapshot_json).publishable===false)&&recovered.standalone()[0].id==='standalone-fixture','GO 10 immutable synthetic history and standalone preserved');
+console.log('SKE-TGS-002 GO 10 lifecycle: '+count+' cases PASS');
